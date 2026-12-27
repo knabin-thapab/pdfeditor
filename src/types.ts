@@ -1,0 +1,169 @@
+export type DocumentType = 'pdf' | 'word' | 'slides' | 'image-pdf';
+
+export type SaveStatus =
+  | 'idle'
+  | 'saving'
+  | 'saved'
+  | 'offline_saved'
+  | 'waiting_sync'
+  | 'sync_complete'
+  | 'storage_warning'
+  | 'error';
+
+export type ThemeMode = 'light' | 'dark';
+
+export interface WorkspaceFolder {
+  id: string;
+  name: string;
+  parentId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PdfAnnotation {
+  id: string;
+  pageIndex: number;
+  type: 'text' | 'image' | 'highlight' | 'underline' | 'draw' | 'rect' | 'ellipse' | 'arrow' | 'signature';
+  // Normalized coordinates relative to unrotated displayed page [0..1]
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotation?: number;
+  text?: string;
+  fontSize?: number;
+  color?: string;
+  fillColor?: string;
+  strokeWidth?: number;
+  opacity?: number;
+  imageDataUrl?: string;
+  points?: Array<{ x: number; y: number }>;
+}
+
+export interface PdfPageMeta {
+  id: string;
+  sourceDocKey: 'original' | 'blank' | string; // 'original' = uploaded file, 'blank' = blank page, or merged blob id
+  sourcePageIndex: number; // 0-based page index inside source PDF
+  rotation: number; // 0, 90, 180, 270
+  crop?: { top: number; right: number; bottom: number; left: number }; // fractions [0..0.45]
+  width?: number;
+  height?: number;
+}
+
+export interface PdfDocState {
+  pages: PdfPageMeta[];
+  annotations: PdfAnnotation[];
+  ocrTextByPage?: Record<string, string>;
+  extraBlobIds?: string[]; // merged PDF blob IDs stored in IndexedDB/OPFS
+  zoom?: number;
+  currentPage?: number;
+}
+
+export interface WordDocState {
+  html: string;
+  fontFamily: string;
+  fontSize: number;
+  lineSpacing: number;
+  margins: { top: number; right: number; bottom: number; left: number }; // mm
+  headerText: string;
+  footerText: string;
+  showPageNumbers: boolean;
+  pageSize: 'A4' | 'Letter';
+}
+
+export interface SlideElement {
+  id: string;
+  type: 'text' | 'image' | 'rect' | 'ellipse' | 'line';
+  x: number; // percentage of 16:9 canvas [0..100]
+  y: number;
+  w: number;
+  h: number;
+  text?: string;
+  fontSize?: number;
+  fontFamily?: string;
+  fontWeight?: 'normal' | 'bold';
+  fontStyle?: 'normal' | 'italic';
+  textAlign?: 'left' | 'center' | 'right';
+  color?: string;
+  fill?: string;
+  stroke?: string;
+  strokeWidth?: number;
+  imageDataUrl?: string;
+  rotation?: number;
+}
+
+export interface SlideItem {
+  id: string;
+  background: string;
+  backgroundAccent?: string;
+  elements: SlideElement[];
+  notes?: string;
+}
+
+export interface SlidesDocState {
+  slides: SlideItem[];
+  template: 'minimal' | 'executive' | 'slate' | 'academic';
+  aspectRatio: '16:9';
+}
+
+export interface ImageStudioItem {
+  id: string;
+  name: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  rotation: number; // 0, 90, 180, 270
+  cropAspect: 'original' | '1:1' | '4:3' | '3:4' | '16:9';
+  scale: number; // 0.3..1.0 fraction of printable page
+  fitMode: 'contain' | 'cover';
+  sizeBytes: number;
+}
+
+export interface ImagePdfState {
+  items: ImageStudioItem[];
+  pageSize: 'A4' | 'Letter' | 'Fit';
+  marginMm: number;
+  quality: number; // 0.3..0.95
+  perPage: 1 | 2 | 4;
+}
+
+export type DocEditorState = PdfDocState | WordDocState | SlidesDocState | ImagePdfState;
+
+export interface DocumentRecord {
+  id: string;
+  title: string;
+  originalFileName?: string;
+  type: DocumentType;
+  folderId: string | null;
+  favorite: boolean;
+  deletedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  sizeBytes: number;
+  mimeType: string;
+  thumbnailDataUrl?: string;
+  originalBlobKey?: string; // preserved immutable original
+  opfsFileName?: string; // when stored in OPFS
+  storageBackend: 'idb' | 'opfs';
+  state?: DocEditorState;
+  versionCount?: number;
+  hasLocalChanges?: boolean;
+  pageCount?: number;
+}
+
+export interface VersionSnapshot {
+  id: string;
+  docId: string;
+  label: string;
+  createdAt: number;
+  state: DocEditorState;
+  sizeBytes: number;
+}
+
+export interface StorageQuotaInfo {
+  usage: number;
+  quota: number;
+  percentUsed: number;
+  opfsSupported: boolean;
+  persisted: boolean;
+}
