@@ -155,6 +155,121 @@ export async function exportWordToDocx(state: WordDocState, title: string): Prom
   const baseHalfPt = Math.round((state.fontSize || 12) * 2);
   const lineMult = Math.round((state.lineSpacing || 1.4) * 240);
 
+  if (state.coverPage?.enabled) {
+    const cover = state.coverPage;
+    const accentHex = (cover.accentColor || '#1D4ED8').replace('#', '');
+    const isCentered = cover.template === 'academic';
+    const coverAlign = isCentered ? AlignmentType.CENTER : AlignmentType.LEFT;
+
+    if (cover.institution) {
+      children.push(
+        new Paragraph({
+          alignment: coverAlign,
+          spacing: { before: 480, after: 160 },
+          children: [
+            new TextRun({
+              text: cover.institution,
+              font: baseFont,
+              size: 24,
+              bold: true,
+              color: '334155',
+            }),
+          ],
+        })
+      );
+    }
+
+    if (cover.kicker) {
+      children.push(
+        new Paragraph({
+          alignment: coverAlign,
+          spacing: { before: cover.institution ? 120 : 600, after: 1200 },
+          children: [
+            new TextRun({
+              text: cover.kicker,
+              font: baseFont,
+              size: 22,
+              bold: true,
+              color: /^[0-9a-fA-F]{6}$/.test(accentHex) ? accentHex : '1D4ED8',
+            }),
+          ],
+        })
+      );
+    }
+
+    if (cover.title) {
+      children.push(
+        new Paragraph({
+          alignment: coverAlign,
+          spacing: { before: 960, after: 280 },
+          children: [
+            new TextRun({
+              text: cover.title,
+              font: baseFont,
+              size: 64,
+              bold: true,
+              color: '0F172A',
+            }),
+          ],
+        })
+      );
+    }
+
+    if (cover.subtitle) {
+      children.push(
+        new Paragraph({
+          alignment: coverAlign,
+          spacing: { before: 120, after: 1800 },
+          children: [
+            new TextRun({
+              text: cover.subtitle,
+              font: baseFont,
+              size: 28,
+              color: '475569',
+            }),
+          ],
+        })
+      );
+    }
+
+    if (cover.author) {
+      children.push(
+        new Paragraph({
+          alignment: coverAlign,
+          spacing: { before: 960, after: 80 },
+          children: [
+            new TextRun({
+              text: cover.author,
+              font: baseFont,
+              size: 24,
+              bold: true,
+              color: '0F172A',
+            }),
+          ],
+        })
+      );
+    }
+
+    if (cover.date) {
+      children.push(
+        new Paragraph({
+          alignment: coverAlign,
+          spacing: { after: 120 },
+          children: [
+            new TextRun({
+              text: cover.date,
+              font: baseFont,
+              size: 22,
+              color: '64748B',
+            }),
+          ],
+        })
+      );
+    }
+
+    children.push(new Paragraph({ children: [new PageBreak()] }));
+  }
+
   const processBlock = async (el: HTMLElement) => {
     const tag = el.tagName.toLowerCase();
     const align = parseAlignment(el.style.textAlign);

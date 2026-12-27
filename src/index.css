@@ -10,9 +10,11 @@
 
   html, body {
     font-family: var(--font-body);
-    overflow-x: hidden;
     -webkit-tap-highlight-color: transparent;
-    overscroll-behavior-y: contain;
+  }
+
+  body {
+    overflow-x: clip;
   }
 
   button, a, select, input, textarea {
@@ -31,8 +33,9 @@
 .studio-shell {
   height: var(--vvh, 100dvh);
   max-height: 100dvh;
+  min-height: 0;
+  width: 100%;
   overflow: hidden;
-  overscroll-behavior: none;
 }
 
 .tabular-nums {

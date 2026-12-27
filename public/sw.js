@@ -52,6 +52,34 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Cache Tesseract.js OCR engine & language traineddata for offline scans after first download
+  if (
+    url.origin === 'https://cdn.jsdelivr.net' ||
+    url.origin === 'https://tessdata.projectnaptha.com' ||
+    url.origin === 'https://unpkg.com'
+  ) {
+    if (
+      url.pathname.includes('tesseract') ||
+      url.pathname.includes('.traineddata') ||
+      url.pathname.endsWith('.wasm')
+    ) {
+      event.respondWith(
+        caches.open('nabin-ocr-v1').then(async (cache) => {
+          const cached = await cache.match(request);
+          if (cached) return cached;
+          try {
+            const res = await fetch(request);
+            if (res.ok) cache.put(request, res.clone());
+            return res;
+          } catch {
+            return cached || Response.error();
+          }
+        })
+      );
+      return;
+    }
+  }
+
   // Only handle same-origin requests
   if (url.origin !== self.location.origin) return;
 

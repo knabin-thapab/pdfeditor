@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Circle,
@@ -15,6 +16,7 @@ import {
   Layers,
   Minus,
   MousePointer2,
+  PanelLeft,
   PenTool,
   Plus,
   Redo2,
@@ -31,7 +33,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { DocumentRecord, PdfAnnotation, PdfDocState, PdfPageMeta } from '../../types';
+import type { CoverPageData, DocumentRecord, PdfAnnotation, PdfDocState, PdfPageMeta } from '../../types';
 import { loadBlob, saveBlob, saveDocument, saveVersionSnapshot } from '../../lib/db';
 import {
   closePdfDoc,
@@ -43,10 +45,15 @@ import {
   type ExtractedPdfTextBlock,
   type LoadedPdfDoc,
 } from '../../lib/pdfEngine';
+import { buildCoverPagePdfBlob } from '../../lib/coverPdfEngine';
+import { renderPageForOcr } from '../../lib/ocrEngine';
 import { downloadBlob, processImageFile, sanitizeFileName, uid } from '../../lib/utils';
 import { useAutosave } from '../../hooks/useAutosave';
 import { SaveStatusIndicator } from '../ui/SaveStatusIndicator';
 import { Modal } from '../ui/Modal';
+import { PageThumbnailDrawer, type DrawerPageItem } from '../ui/PageThumbnailDrawer';
+import { CoverPageEditor } from '../CoverPageEditor';
+import { OcrScannerModal } from '../OcrScannerModal';
 
 type PdfTool =
   | 'select'
@@ -122,17 +129,20 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 595, height: 842 });
   const [exporting, setExporting] = useState(false);
 
-  // Modals
+  // Modals & Drawers
   const [pagesModalOpen, setPagesModalOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [coverOpen, setCoverOpen] = useState(false);
+  const [pageThumbs, setPageThumbs] = useState<Record<string, string>>({});
   const [signModalOpen, setSignModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [extractRange, setExtractRange] = useState('1');
   const [ocrModalOpen, setOcrModalOpen] = useState(false);
-  const [ocrRunning, setOcrRunning] = useState(false);
-  const [ocrStatusText, setOcrStatusText] = useState('');
   const [showInfoBar, setShowInfoBar] = useState(true);
   const [detectedTextBlocks, setDetectedTextBlocks] = useState<ExtractedPdfTextBlock[]>([]);
   const [scanningText, setScanningText] = useState(false);
+  const stateRef = useRef<PdfDocState>(state);
+  stateRef.current = state;
 
   const loadedPdfsRef = useRef<Map<string, LoadedPdfDoc>>(new Map());
   const pdfCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -738,22 +748,156 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     onNotify('Page removed.', 'info');
   };
 
+  const reorderPage = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0) return;
+    if (fromIdx >= state.pages.length || toIdx >= state.pages.length) return;
+    const origOrder = state.pages.map((_, i) => i);
+    const [movedOrig] = origOrder.splice(fromIdx, 1);
+    origOrder.splice(toIdx, 0, movedOrig);
+    const newIndexForOld = new Map<number, number>();
+    origOrder.forEach((oldI, newI) => newIndexForOld.set(oldI, newI));
+
+    pushState((prev) => {
+      const nextPages = [...prev.pages];
+      const [moved] = nextPages.splice(fromIdx, 1);
+      nextPages.splice(toIdx, 0, moved);
+      const nextAnns = prev.annotations.map((a) => ({
+        ...a,
+        pageIndex: newIndexForOld.get(a.pageIndex) ?? a.pageIndex,
+      }));
+      return { ...prev, pages: nextPages, annotations: nextAnns };
+    });
+    setCurrentPageIdx((prevIdx) => newIndexForOld.get(prevIdx) ?? prevIdx);
+  };
+
   const movePage = (idx: number, dir: -1 | 1) => {
     const dest = idx + dir;
     if (dest < 0 || dest >= state.pages.length) return;
-    pushState((prev) => {
-      const nextPages = [...prev.pages];
-      const [moved] = nextPages.splice(idx, 1);
-      nextPages.splice(dest, 0, moved);
-      const nextAnns = prev.annotations.map((a) => {
-        if (a.pageIndex === idx) return { ...a, pageIndex: dest };
-        if (a.pageIndex === dest) return { ...a, pageIndex: idx };
-        return a;
-      });
-      return { ...prev, pages: nextPages, annotations: nextAnns };
-    });
-    setCurrentPageIdx(dest);
+    reorderPage(idx, dest);
   };
+
+  // Lazily generate small page thumbnails when the slide-out drawer is opened
+  useEffect(() => {
+    if (!drawerOpen || loadingPdf) return;
+    let cancelled = false;
+
+    (async () => {
+      for (const page of state.pages) {
+        if (cancelled) return;
+        if (page.sourceDocKey === 'blank' || pageThumbs[page.id]) continue;
+        const pdfDoc = loadedPdfsRef.current.get(page.sourceDocKey);
+        if (!pdfDoc) continue;
+        try {
+          const pdfPage = await pdfDoc.getPage(page.sourcePageIndex + 1);
+          const baseRot = pdfPage.rotate || 0;
+          const rot = (baseRot + (page.rotation || 0)) % 360;
+          const baseVp = pdfPage.getViewport({ scale: 1, rotation: rot });
+          const scale = Math.min(0.4, 180 / Math.max(1, baseVp.width));
+          const vp = pdfPage.getViewport({ scale, rotation: rot });
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(vp.width));
+          canvas.height = Math.max(1, Math.round(vp.height));
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            await pdfPage.render({ canvasContext: ctx, viewport: vp, canvas }).promise;
+            const url = canvas.toDataURL('image/jpeg', 0.68);
+            if (!cancelled) {
+              setPageThumbs((prev) => ({ ...prev, [page.id]: url }));
+            }
+          }
+        } catch {
+          // skip failed thumbnail gracefully
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [drawerOpen, loadingPdf, state.pages, pageThumbs]);
+
+  const handleApplyCover = async (cover: CoverPageData) => {
+    try {
+      const { blob, thumbnailDataUrl, width, height } = await buildCoverPagePdfBlob(cover);
+      const blobKey = uid('blob');
+      await saveBlob(blobKey, blob);
+      const loaded = await openPdfFromBlob(blob);
+      loadedPdfsRef.current.set(blobKey, loaded);
+
+      const newCoverId = uid('cover');
+      const coverMeta: PdfPageMeta = {
+        id: newCoverId,
+        sourceDocKey: blobKey,
+        sourcePageIndex: 0,
+        rotation: 0,
+        width,
+        height,
+      };
+      setPageThumbs((prev) => ({ ...prev, [newCoverId]: thumbnailDataUrl }));
+
+      pushState((prev) => {
+        const replacingExisting = prev.pages[0]?.id.startsWith('cover_');
+        if (replacingExisting) {
+          const nextPages = [coverMeta, ...prev.pages.slice(1)];
+          return {
+            ...prev,
+            pages: nextPages,
+            extraBlobIds: [...(prev.extraBlobIds || []), blobKey],
+            coverPage: cover,
+          };
+        }
+        const nextPages = [coverMeta, ...prev.pages];
+        const nextAnns = prev.annotations.map((a) => ({ ...a, pageIndex: a.pageIndex + 1 }));
+        return {
+          ...prev,
+          pages: nextPages,
+          annotations: nextAnns,
+          extraBlobIds: [...(prev.extraBlobIds || []), blobKey],
+          coverPage: cover,
+        };
+      });
+      setCurrentPageIdx(0);
+      onNotify('Cover page applied to PDF.', 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to create cover page.', 'error');
+    }
+  };
+
+  const handleRemoveCover = () => {
+    if (!state.pages[0]?.id.startsWith('cover_')) {
+      pushState((prev) => ({ ...prev, coverPage: undefined }));
+      return;
+    }
+    if (state.pages.length <= 1) {
+      onNotify('Cannot remove the only page in the PDF.', 'info');
+      return;
+    }
+    pushState((prev) => {
+      const nextPages = prev.pages.slice(1);
+      const nextAnns = prev.annotations
+        .filter((a) => a.pageIndex !== 0)
+        .map((a) => ({ ...a, pageIndex: a.pageIndex - 1 }));
+      return { ...prev, pages: nextPages, annotations: nextAnns, coverPage: undefined };
+    });
+    setCurrentPageIdx(0);
+    onNotify('Cover page removed.', 'info');
+  };
+
+  const hasPdfCover = Boolean(state.coverPage?.enabled && state.pages[0]?.id.startsWith('cover_'));
+
+  const drawerPages: DrawerPageItem[] = state.pages.map((p, idx) => {
+    const isCover = p.id.startsWith('cover_');
+    return {
+      id: p.id,
+      label: isCover ? 'Cover Page' : `Page ${idx + 1}`,
+      badge: isCover ? 'Front' : p.sourceDocKey === 'blank' ? 'Blank' : undefined,
+      thumbnailUrl: pageThumbs[p.id],
+      snippetText: isCover ? state.coverPage?.title : p.sourceDocKey === 'blank' ? 'Blank page' : undefined,
+      isCover,
+    };
+  });
 
   const rotatePage = (idx: number, delta: number) => {
     pushState((prev) => ({
@@ -849,50 +993,78 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     onNotify('Version checkpoint saved locally.', 'success');
   };
 
-  const handleRunOcr = async () => {
-    if (!pdfCanvasRef.current) return;
-    setOcrModalOpen(true);
-    setOcrRunning(true);
-    setOcrStatusText('Loading OCR engine...');
-    try {
-      const { createWorker } = await import('tesseract.js');
-      const worker = await createWorker('eng', 1, {
-        logger: (m) => {
-          if (m.status) {
-            const pct = m.progress ? ` (${Math.round(m.progress * 100)}%)` : '';
-            setOcrStatusText(`${m.status}${pct}`);
-          }
-        },
-      });
-      const dataUrl = pdfCanvasRef.current.toDataURL('image/png');
-      const {
-        data: { text },
-      } = await worker.recognize(dataUrl);
-      await worker.terminate();
-      pushState((prev) => ({
-        ...prev,
+  const getPageCanvasForOcr = useCallback(
+    async (pageIndex: number, enhanceContrast: boolean): Promise<HTMLCanvasElement | null> => {
+      const page = stateRef.current.pages[pageIndex];
+      if (!page) return null;
+      if (page.sourceDocKey === 'blank') {
+        return pageIndex === currentPageIdx ? pdfCanvasRef.current : null;
+      }
+      const pdfDoc = loadedPdfsRef.current.get(page.sourceDocKey);
+      if (!pdfDoc) {
+        if (pageIndex === currentPageIdx && pdfCanvasRef.current) return pdfCanvasRef.current;
+        return null;
+      }
+      return renderPageForOcr(pdfDoc, page.sourcePageIndex, page.rotation || 0, enhanceContrast);
+    },
+    [currentPageIdx]
+  );
+
+  const handleSaveOcrResults = useCallback(
+    async (updates: Record<string, string>) => {
+      const cur = stateRef.current;
+      const nextState: PdfDocState = {
+        ...cur,
         ocrTextByPage: {
-          ...(prev.ocrTextByPage || {}),
-          [currentPageMeta?.id || String(currentPageIdx)]: text.trim(),
+          ...(cur.ocrTextByPage || {}),
+          ...updates,
         },
-      }));
-      setOcrStatusText('OCR complete');
-    } catch (err) {
-      setOcrStatusText(
-        err instanceof Error
-          ? `OCR unavailable offline until language data is cached: ${err.message}`
-          : 'OCR failed.'
-      );
-    } finally {
-      setOcrRunning(false);
-    }
-  };
+      };
+      stateRef.current = nextState;
+      setState(nextState);
+      const updated: DocumentRecord = {
+        ...doc,
+        state: { ...nextState, zoom, currentPage: currentPageIdx },
+        pageCount: nextState.pages.length,
+        updatedAt: Date.now(),
+        hasLocalChanges: true,
+      };
+      await saveDocument(updated);
+      onDocUpdated(updated);
+    },
+    [doc, zoom, currentPageIdx, onDocUpdated]
+  );
+
+  const handleClearPageOcr = useCallback(
+    async (pageKey: string) => {
+      const cur = stateRef.current;
+      const nextMap = { ...(cur.ocrTextByPage || {}) };
+      delete nextMap[pageKey];
+      const nextState: PdfDocState = {
+        ...cur,
+        ocrTextByPage: nextMap,
+      };
+      stateRef.current = nextState;
+      setState(nextState);
+      const updated: DocumentRecord = {
+        ...doc,
+        state: { ...nextState, zoom, currentPage: currentPageIdx },
+        pageCount: nextState.pages.length,
+        updatedAt: Date.now(),
+        hasLocalChanges: true,
+      };
+      await saveDocument(updated);
+      onDocUpdated(updated);
+      onNotify('Cleared saved OCR text for this page.', 'info');
+    },
+    [doc, zoom, currentPageIdx, onDocUpdated, onNotify]
+  );
+
+  const ocrIndexedCount = Object.values(state.ocrTextByPage || {}).filter((t) => t?.trim()).length;
 
   const pageAnnotations = state.annotations.filter((a) => a.pageIndex === currentPageIdx);
   const selectedAnn = pageAnnotations.find((a) => a.id === selectedAnnId) || null;
   const visibleAnnotations = draftAnn ? [...pageAnnotations, draftAnn] : pageAnnotations;
-  const activeOcrText =
-    state.ocrTextByPage?.[currentPageMeta?.id || String(currentPageIdx)] || '';
 
   return (
     <div className="studio-shell flex flex-col bg-[#ECEEF2] text-[#111827] dark:bg-[#0B0E13] dark:text-[#F1F5F9]">
@@ -933,6 +1105,15 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-label="Open pages sidebar"
+            title="Pages sidebar"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <PanelLeft className="h-4.5 w-4.5" />
+          </button>
           <div className="min-w-0">
             <h1 className="truncate text-sm font-semibold">{doc.title}</h1>
             <SaveStatusIndicator
@@ -944,6 +1125,19 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setCoverOpen(true)}
+            title="Cover Page Editor"
+            className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              hasPdfCover
+                ? 'border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
+                : 'border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{hasPdfCover ? 'Edit Cover' : 'Cover'}</span>
+          </button>
           <button
             type="button"
             onClick={handleUndo}
@@ -1131,7 +1325,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
 
       {/* Main Canvas Viewport */}
       <div
-        className="relative flex-1 overflow-auto p-3 md:p-6"
+        className="relative min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-3 md:p-6"
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
       >
@@ -1172,7 +1366,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                 onPointerMove={handleOverlayPointerMove}
                 onPointerUp={handleOverlayPointerUp}
                 className={`absolute inset-0 ${
-                  tool === 'select' || tool === 'edit-text' ? 'cursor-default' : 'cursor-crosshair touch-none'
+                  tool === 'select' || tool === 'edit-text' ? 'cursor-default touch-auto' : 'cursor-crosshair touch-none'
                 }`}
               >
                 {/* Clickable real embedded PDF text lines when Edit Text mode is active */}
@@ -1317,7 +1511,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                       onDoubleClick={() => {
                         if (ann.type === 'text') setEditingTextId(ann.id);
                       }}
-                      className={`absolute ${tool === 'select' ? 'cursor-move touch-none' : 'pointer-events-none'} ${
+                      className={`absolute ${tool === 'select' ? (selected ? 'cursor-move touch-none' : 'cursor-pointer touch-auto') : 'pointer-events-none'} ${
                         selected ? 'outline-2 outline-blue-600 outline-offset-1' : ''
                       }`}
                     >
@@ -1513,11 +1707,20 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => void handleRunOcr()}
-            className="flex min-h-[44px] min-w-[50px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg px-2 text-[10px] font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            onClick={() => setOcrModalOpen(true)}
+            title={
+              ocrIndexedCount > 0
+                ? `OCR Scanner (${ocrIndexedCount} pages indexed for offline search)`
+                : 'Scan page text with OCR for offline search'
+            }
+            className={`relative flex min-h-[44px] min-w-[50px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg px-2 text-[10px] font-medium transition-colors ${
+              ocrIndexedCount > 0
+                ? 'text-blue-700 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
           >
             <ScanText className="h-4 w-4" />
-            <span>OCR</span>
+            <span>{ocrIndexedCount > 0 ? `OCR (${ocrIndexedCount})` : 'OCR'}</span>
           </button>
         </div>
 
@@ -1770,35 +1973,45 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         </div>
       </Modal>
 
-      {/* OCR Modal */}
-      <Modal
+      {/* OCR Scanning & Offline Search Modal */}
+      <OcrScannerModal
         open={ocrModalOpen}
+        docTitle={doc.title}
+        pages={state.pages}
+        currentPageIdx={currentPageIdx}
+        ocrTextByPage={state.ocrTextByPage || {}}
+        getPageCanvas={getPageCanvasForOcr}
+        onSaveOcrResults={handleSaveOcrResults}
+        onClearPageOcr={handleClearPageOcr}
+        onJumpToPage={(idx) => setCurrentPageIdx(idx)}
         onClose={() => setOcrModalOpen(false)}
-        title={`OCR Text — Page ${currentPageIdx + 1}`}
-        subtitle={ocrRunning ? ocrStatusText : 'Recognized text from current scanned page'}
-        maxWidth="max-w-lg"
-        footer={
-          activeOcrText ? (
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard.writeText(activeOcrText);
-                onNotify('OCR text copied to clipboard.', 'success');
-              }}
-              className="min-h-[40px] rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white"
-            >
-              Copy Text
-            </button>
-          ) : undefined
-        }
-      >
-        <textarea
-          readOnly
-          value={ocrRunning ? `Running optical character recognition...\n${ocrStatusText}` : activeOcrText || ocrStatusText}
-          rows={10}
-          className="w-full rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-        />
-      </Modal>
+        onNotify={onNotify}
+      />
+
+      {/* Slide-out Reorderable Page Thumbnail Drawer */}
+      <PageThumbnailDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title="PDF Pages"
+        pages={drawerPages}
+        activeIndex={currentPageIdx}
+        onSelectPage={(idx) => setCurrentPageIdx(idx)}
+        onReorderPage={reorderPage}
+        onDuplicatePage={duplicatePage}
+        onDeletePage={deletePage}
+        onInsertBlankPage={insertBlankPage}
+      />
+
+      {/* Dedicated Cover Page Editor Mode */}
+      <CoverPageEditor
+        open={coverOpen}
+        initialCover={state.coverPage}
+        defaultTitle={doc.title}
+        applyLabel={hasPdfCover ? 'Update Cover Page' : 'Insert Cover Page'}
+        onClose={() => setCoverOpen(false)}
+        onApply={handleApplyCover}
+        onRemove={hasPdfCover ? handleRemoveCover : undefined}
+      />
     </div>
   );
 };

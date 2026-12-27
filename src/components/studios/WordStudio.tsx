@@ -17,17 +17,22 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  BookOpen,
+  ChevronDown,
   ChevronLeft,
   Columns3,
   Download,
   FilePlus2,
   FileUp,
+  Heading1,
+  Heading2,
   Highlighter,
   History,
   ImagePlus,
   Italic,
   List,
   ListOrdered,
+  PanelLeft,
   Printer,
   Redo2,
   Rows3,
@@ -38,7 +43,7 @@ import {
   Underline as UnderlineIcon,
   Undo2,
 } from 'lucide-react';
-import type { DocumentRecord, WordDocState } from '../../types';
+import type { CoverPageData, DocumentRecord, WordDocState } from '../../types';
 import { saveDocument, saveVersionSnapshot } from '../../lib/db';
 import { exportWordToDocx, importDocxToHtml } from '../../lib/docxEngine';
 import { PageBreakNode } from '../../lib/wordPageBreak';
@@ -46,6 +51,42 @@ import { downloadBlob, processImageFile, sanitizeFileName } from '../../lib/util
 import { useAutosave } from '../../hooks/useAutosave';
 import { SaveStatusIndicator } from '../ui/SaveStatusIndicator';
 import { Modal } from '../ui/Modal';
+import { PageThumbnailDrawer, type DrawerPageItem } from '../ui/PageThumbnailDrawer';
+import { CoverPageEditor, CoverPagePreview } from '../CoverPageEditor';
+
+const PAGE_BREAK_MARKER = '<div data-page-break="true"></div>';
+
+function splitHtmlPages(html: string): string[] {
+  const parser = new DOMParser();
+  const parsed = parser.parseFromString(html || '<p></p>', 'text/html');
+  const pages: string[] = [];
+  let current: string[] = [];
+
+  for (const node of Array.from(parsed.body.childNodes)) {
+    if (
+      node.nodeType === Node.ELEMENT_NODE &&
+      (node as HTMLElement).getAttribute('data-page-break') === 'true'
+    ) {
+      pages.push(current.join('') || '<p></p>');
+      current = [];
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      current.push((node as HTMLElement).outerHTML);
+    } else if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
+      current.push(`<p>${node.textContent}</p>`);
+    }
+  }
+  pages.push(current.join('') || '<p></p>');
+  return pages;
+}
+
+function joinHtmlPages(pages: string[]): string {
+  return (pages.length > 0 ? pages : ['<p></p>']).join(PAGE_BREAK_MARKER);
+}
+
+function extractPageSnippet(pageHtml: string): string {
+  const parsed = new DOMParser().parseFromString(pageHtml, 'text/html');
+  return (parsed.body.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+}
 
 interface WordStudioProps {
   doc: DocumentRecord;
@@ -83,9 +124,14 @@ export const WordStudio: React.FC<WordStudioProps> = ({
   const [state, setState] = useState<WordDocState>(initialState);
   const [title, setTitle] = useState(doc.title);
   const [pageSetupOpen, setPageSetupOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [coverOpen, setCoverOpen] = useState(false);
+  const [activePageIdx, setActivePageIdx] = useState(0);
   const [exporting, setExporting] = useState(false);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const docxInputRef = useRef<HTMLInputElement>(null);
+  const scrollAreaRef = useRef<HTMLDivElement>(null);
+  const bodySheetRef = useRef<HTMLDivElement>(null);
 
   const extensions = useMemo(
     () => [
@@ -193,11 +239,113 @@ export const WordStudio: React.FC<WordStudioProps> = ({
     return text ? text.split(' ').length : 0;
   }, [state.html]);
 
-  const pageBreakCount = useMemo(() => {
-    const matches = state.html.match(/data-page-break="true"/g);
-    return matches ? matches.length : 0;
-  }, [state.html]);
-  const totalPages = pageBreakCount + 1;
+  const bodyPages = useMemo(() => splitHtmlPages(state.html), [state.html]);
+  const hasCover = Boolean(state.coverPage?.enabled);
+  const coverOffset = hasCover ? 1 : 0;
+  const totalPages = bodyPages.length + coverOffset;
+
+  const drawerPages: DrawerPageItem[] = useMemo(() => {
+    const items: DrawerPageItem[] = [];
+    if (state.coverPage?.enabled) {
+      items.push({
+        id: 'word-cover-page',
+        label: 'Cover Page',
+        badge: 'Front',
+        isCover: true,
+        snippetText: state.coverPage.title,
+      });
+    }
+    bodyPages.forEach((pageHtml, i) => {
+      items.push({
+        id: `word-page-${i}`,
+        label: `Page ${i + 1 + coverOffset}`,
+        snippetText: extractPageSnippet(pageHtml) || 'Blank page',
+      });
+    });
+    return items;
+  }, [bodyPages, coverOffset, state.coverPage]);
+
+  const applyBodyPages = (nextPages: string[]) => {
+    const nextHtml = joinHtmlPages(nextPages);
+    editor?.commands.setContent(nextHtml);
+    setState((prev) => ({ ...prev, html: nextHtml }));
+  };
+
+  const handleSelectDrawerPage = (idx: number) => {
+    setActivePageIdx(idx);
+    if (hasCover && idx === 0) {
+      scrollAreaRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    const bodyIdx = idx - coverOffset;
+    if (bodyIdx <= 0) {
+      bodySheetRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    const breaks = editor?.view.dom.querySelectorAll('div[data-page-break="true"]');
+    const targetBreak = breaks?.[bodyIdx - 1] as HTMLElement | undefined;
+    if (targetBreak) {
+      targetBreak.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const handleReorderDrawerPage = (fromIdx: number, toIdx: number) => {
+    const fromBody = fromIdx - coverOffset;
+    const toBody = toIdx - coverOffset;
+    if (fromBody < 0 || toBody < 0 || fromBody === toBody) return;
+    if (fromBody >= bodyPages.length || toBody >= bodyPages.length) return;
+    const next = [...bodyPages];
+    const [moved] = next.splice(fromBody, 1);
+    next.splice(toBody, 0, moved);
+    applyBodyPages(next);
+    setActivePageIdx(toIdx);
+    onNotify('Page order updated.', 'success');
+  };
+
+  const handleDuplicateDrawerPage = (idx: number) => {
+    const bodyIdx = idx - coverOffset;
+    if (bodyIdx < 0 || bodyIdx >= bodyPages.length) return;
+    const next = [...bodyPages];
+    next.splice(bodyIdx + 1, 0, next[bodyIdx]);
+    applyBodyPages(next);
+    setActivePageIdx(idx + 1);
+    onNotify('Page duplicated.', 'success');
+  };
+
+  const handleDeleteDrawerPage = (idx: number) => {
+    const bodyIdx = idx - coverOffset;
+    if (bodyIdx < 0 || bodyIdx >= bodyPages.length) return;
+    if (bodyPages.length <= 1) {
+      onNotify('Keep at least one content page.', 'info');
+      return;
+    }
+    const next = bodyPages.filter((_, i) => i !== bodyIdx);
+    applyBodyPages(next);
+    setActivePageIdx(Math.max(coverOffset, Math.min(idx, next.length + coverOffset - 1)));
+    onNotify('Page deleted.', 'info');
+  };
+
+  const handleInsertBlankDrawerPage = () => {
+    const next = [...bodyPages, '<p></p>'];
+    applyBodyPages(next);
+    setActivePageIdx(next.length + coverOffset - 1);
+    onNotify('Blank page inserted.', 'success');
+  };
+
+  const handleApplyCover = (cover: CoverPageData) => {
+    setState((prev) => ({ ...prev, coverPage: cover }));
+    setActivePageIdx(0);
+    onNotify('Cover page updated.', 'success');
+    setTimeout(() => {
+      scrollAreaRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    }, 60);
+  };
+
+  const handleRemoveCover = () => {
+    setState((prev) => ({ ...prev, coverPage: undefined }));
+    setActivePageIdx(0);
+    onNotify('Cover page removed.', 'info');
+  };
 
   const isInTable = editor?.isActive('table') ?? false;
 
@@ -243,6 +391,15 @@ export const WordStudio: React.FC<WordStudioProps> = ({
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-label="Open pages sidebar"
+            title="Pages sidebar"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <PanelLeft className="h-4.5 w-4.5" />
+          </button>
           <div className="min-w-0 flex-1 max-w-sm">
             <input
               type="text"
@@ -262,6 +419,19 @@ export const WordStudio: React.FC<WordStudioProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setCoverOpen(true)}
+            title="Cover Page Editor"
+            className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              hasCover
+                ? 'border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
+                : 'border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{hasCover ? 'Edit Cover' : 'Cover'}</span>
+          </button>
           <button
             type="button"
             onClick={() => docxInputRef.current?.click()}
@@ -577,42 +747,57 @@ export const WordStudio: React.FC<WordStudioProps> = ({
       )}
 
       {/* Document Page Canvas */}
-      <div className="flex-1 overflow-auto p-3 pb-28 md:p-8 md:pb-12">
-        <div
-          id="nabin-print-area"
-          className="mx-auto flex min-h-[760px] flex-col rounded-sm bg-white text-slate-900 shadow-md ring-1 ring-slate-200 dark:ring-slate-700"
-          style={{
-            maxWidth: `${pageWidthPx}px`,
-            fontFamily: state.fontFamily,
-            fontSize: `${state.fontSize}pt`,
-            lineHeight: state.lineSpacing,
-            paddingTop: `${Math.max(18, Math.round(state.margins.top * mmToPx * 0.65))}px`,
-            paddingRight: `${Math.max(18, Math.round(state.margins.right * mmToPx * 0.65))}px`,
-            paddingBottom: `${Math.max(18, Math.round(state.margins.bottom * mmToPx * 0.65))}px`,
-            paddingLeft: `${Math.max(18, Math.round(state.margins.left * mmToPx * 0.65))}px`,
-          }}
-        >
-          {state.headerText && (
-            <div className="mb-4 border-b border-slate-200 pb-2 text-right text-xs text-slate-500">
-              {state.headerText}
+      <div ref={scrollAreaRef} className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-3 pb-16 md:p-8 md:pb-12">
+        <div id="nabin-print-area" className="mx-auto space-y-6" style={{ maxWidth: `${pageWidthPx}px` }}>
+          {state.coverPage?.enabled && (
+            <div className="group relative break-after-page print:break-after-page">
+              <CoverPagePreview data={state.coverPage} />
+              <button
+                type="button"
+                onClick={() => setCoverOpen(true)}
+                className="print:hidden absolute right-3 top-3 flex min-h-[36px] items-center gap-1.5 rounded-lg bg-slate-900/80 px-3 text-xs font-medium text-white shadow-md backdrop-blur-xs hover:bg-slate-900"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>Edit Cover</span>
+              </button>
             </div>
           )}
 
-          <div className="flex-1">
-            <EditorContent editor={editor} />
+          <div
+            ref={bodySheetRef}
+            className="flex min-h-[760px] flex-col rounded-sm bg-white text-slate-900 shadow-md ring-1 ring-slate-200 dark:ring-slate-700 print:shadow-none print:ring-0"
+            style={{
+              fontFamily: state.fontFamily,
+              fontSize: `${state.fontSize}pt`,
+              lineHeight: state.lineSpacing,
+              paddingTop: `${Math.max(18, Math.round(state.margins.top * mmToPx * 0.65))}px`,
+              paddingRight: `${Math.max(18, Math.round(state.margins.right * mmToPx * 0.65))}px`,
+              paddingBottom: `${Math.max(18, Math.round(state.margins.bottom * mmToPx * 0.65))}px`,
+              paddingLeft: `${Math.max(18, Math.round(state.margins.left * mmToPx * 0.65))}px`,
+            }}
+          >
+            {state.headerText && (
+              <div className="mb-4 border-b border-slate-200 pb-2 text-right text-xs text-slate-500">
+                {state.headerText}
+              </div>
+            )}
+
+            <div className="flex-1">
+              <EditorContent editor={editor} />
+            </div>
+
+            {(state.footerText || state.showPageNumbers) && (
+              <div className="mt-6 flex items-center justify-between border-t border-slate-200 pt-2 text-xs text-slate-500">
+                <span>{state.footerText}</span>
+                {state.showPageNumbers && (
+                  <span>{totalPages === 1 ? 'Page 1' : `${totalPages} pages`}</span>
+                )}
+              </div>
+            )}
           </div>
-
-          {(state.footerText || state.showPageNumbers) && (
-            <div className="mt-6 flex items-center justify-between border-t border-slate-200 pt-2 text-xs text-slate-500">
-              <span>{state.footerText}</span>
-              {state.showPageNumbers && (
-                <span>{totalPages === 1 ? 'Page 1' : `${totalPages} pages`}</span>
-              )}
-            </div>
-          )}
         </div>
 
-        <div className="mx-auto mt-4 flex justify-center" style={{ maxWidth: `${pageWidthPx}px` }}>
+        <div className="mx-auto mt-4 flex justify-center print:hidden" style={{ maxWidth: `${pageWidthPx}px` }}>
           <button
             type="button"
             onClick={() => {
@@ -627,8 +812,111 @@ export const WordStudio: React.FC<WordStudioProps> = ({
         </div>
       </div>
 
-      {/* Quiet Footer Info */}
-      <footer className="flex h-9 shrink-0 items-center justify-between border-t border-slate-200 bg-white px-4 text-xs text-slate-500 dark:border-slate-800 dark:bg-[#131720] dark:text-slate-400">
+      {/* Mobile Contextual Keyboard Toolbar — stays anchored above Android/iOS virtual keyboards */}
+      <div
+        className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-slate-200 bg-white px-2 py-1 pb-safe shadow-[0_-2px_10px_rgba(15,23,42,0.06)] dark:border-slate-800 dark:bg-[#131720] md:hidden print:hidden"
+        aria-label="Quick formatting toolbar"
+      >
+        {(
+          [
+            {
+              label: 'Bold',
+              active: editor?.isActive('bold'),
+              run: () => editor?.chain().focus().toggleBold().run(),
+              icon: Bold,
+            },
+            {
+              label: 'Italic',
+              active: editor?.isActive('italic'),
+              run: () => editor?.chain().focus().toggleItalic().run(),
+              icon: Italic,
+            },
+            {
+              label: 'Underline',
+              active: editor?.isActive('underline'),
+              run: () => editor?.chain().focus().toggleUnderline().run(),
+              icon: UnderlineIcon,
+            },
+            {
+              label: 'Heading 1',
+              active: editor?.isActive('heading', { level: 1 }),
+              run: () => editor?.chain().focus().toggleHeading({ level: 1 }).run(),
+              icon: Heading1,
+            },
+            {
+              label: 'Heading 2',
+              active: editor?.isActive('heading', { level: 2 }),
+              run: () => editor?.chain().focus().toggleHeading({ level: 2 }).run(),
+              icon: Heading2,
+            },
+            {
+              label: 'Bullet list',
+              active: editor?.isActive('bulletList'),
+              run: () => editor?.chain().focus().toggleBulletList().run(),
+              icon: List,
+            },
+            {
+              label: 'Numbered list',
+              active: editor?.isActive('orderedList'),
+              run: () => editor?.chain().focus().toggleOrderedList().run(),
+              icon: ListOrdered,
+            },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.label}
+              type="button"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                item.run();
+              }}
+              aria-label={item.label}
+              aria-pressed={Boolean(item.active)}
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg transition-colors active:scale-95 ${
+                item.active
+                  ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/70 dark:text-blue-200'
+                  : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Icon className="h-[18px] w-[18px]" />
+            </button>
+          );
+        })}
+
+        <div className="mx-0.5 h-6 w-px shrink-0 bg-slate-200 dark:bg-slate-700" />
+
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            editor?.chain().focus().insertPageBreak().run();
+            onNotify('New page added below cursor.', 'success');
+          }}
+          aria-label="Insert page break"
+          className="flex h-11 shrink-0 items-center gap-1 rounded-lg bg-blue-50 px-2.5 text-xs font-medium text-blue-800 active:scale-95 dark:bg-blue-950/70 dark:text-blue-200"
+        >
+          <FilePlus2 className="h-4 w-4" />
+          <span className="whitespace-nowrap">Page</span>
+        </button>
+
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            editor?.commands.blur();
+          }}
+          aria-label="Hide keyboard"
+          title="Hide keyboard"
+          className="ml-auto flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+        >
+          <ChevronDown className="h-5 w-5" />
+        </button>
+      </div>
+
+      {/* Quiet Footer Info (Desktop) */}
+      <footer className="hidden h-9 shrink-0 items-center justify-between border-t border-slate-200 bg-white px-4 text-xs text-slate-500 dark:border-slate-800 dark:bg-[#131720] dark:text-slate-400 md:flex print:hidden">
         <span className="tabular-nums">
           {wordCount} words · {totalPages} {totalPages === 1 ? 'page' : 'pages'}
         </span>
@@ -748,6 +1036,31 @@ export const WordStudio: React.FC<WordStudioProps> = ({
           </label>
         </div>
       </Modal>
+
+      {/* Slide-out Reorderable Page Thumbnail Drawer */}
+      <PageThumbnailDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title="Document Pages"
+        pages={drawerPages}
+        activeIndex={activePageIdx}
+        onSelectPage={handleSelectDrawerPage}
+        onReorderPage={handleReorderDrawerPage}
+        onDuplicatePage={handleDuplicateDrawerPage}
+        onDeletePage={handleDeleteDrawerPage}
+        onInsertBlankPage={handleInsertBlankDrawerPage}
+      />
+
+      {/* Dedicated Cover Page Editor Mode */}
+      <CoverPageEditor
+        open={coverOpen}
+        initialCover={state.coverPage}
+        defaultTitle={title}
+        applyLabel={hasCover ? 'Update Cover Page' : 'Add Cover Page'}
+        onClose={() => setCoverOpen(false)}
+        onApply={handleApplyCover}
+        onRemove={hasCover ? handleRemoveCover : undefined}
+      />
     </div>
   );
 };

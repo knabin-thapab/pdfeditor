@@ -29,11 +29,13 @@ import {
 import type {
   DocumentRecord,
   DocumentType,
+  PdfDocState,
   StorageQuotaInfo,
   ThemeMode,
   VersionSnapshot,
   WorkspaceFolder,
 } from '../types';
+import { findOcrSnippet } from '../lib/ocrEngine';
 import { formatBytes, formatRelativeTime } from '../lib/utils';
 import { Modal } from './ui/Modal';
 import { PWAInstallButton } from './ui/PWAInstallButton';
@@ -176,6 +178,31 @@ export const Dashboard: React.FC<DashboardProps> = ({
     };
   }, [documents]);
 
+  const ocrMatchesByDocId = useMemo(() => {
+    const q = search.trim();
+    const map = new Map<string, { snippet: string; pageCount: number }>();
+    if (!q) return map;
+    for (const d of documents) {
+      if (d.type !== 'pdf' || !d.state) continue;
+      const ocrMap = (d.state as PdfDocState).ocrTextByPage;
+      if (!ocrMap) continue;
+      let firstSnippet: string | null = null;
+      let matchingPages = 0;
+      for (const text of Object.values(ocrMap)) {
+        if (!text) continue;
+        const snippet = findOcrSnippet(text, q, 42);
+        if (snippet) {
+          matchingPages += 1;
+          if (!firstSnippet) firstSnippet = snippet;
+        }
+      }
+      if (firstSnippet && matchingPages > 0) {
+        map.set(d.id, { snippet: firstSnippet, pageCount: matchingPages });
+      }
+    }
+    return map;
+  }, [documents, search]);
+
   const filteredDocs = useMemo(() => {
     const q = search.trim().toLowerCase();
     return documents.filter((d) => {
@@ -189,11 +216,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
       if (typeFilter !== 'all' && d.type !== typeFilter) return false;
       if (q) {
         const hay = `${d.title} ${d.originalFileName || ''} ${TYPE_LABEL[d.type]}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        if (!hay.includes(q) && !ocrMatchesByDocId.has(d.id)) return false;
       }
       return true;
     });
-  }, [documents, activeNav, activeFolderId, typeFilter, search]);
+  }, [documents, activeNav, activeFolderId, typeFilter, search, ocrMatchesByDocId]);
 
   const openVersionModal = async (doc: DocumentRecord) => {
     setActionMenuDoc(null);
@@ -289,7 +316,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       )}
 
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white dark:lg:border-slate-800 dark:lg:bg-[#131720]">
+      <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-64 lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white dark:lg:border-slate-800 dark:lg:bg-[#131720]">
         <div className="flex h-14 items-center gap-2.5 border-b border-slate-200 px-5 dark:border-slate-800">
           <img
             src="/icon.svg"
@@ -312,7 +339,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 pb-4" aria-label="Workspace navigation">
+        <nav className="min-h-0 flex-1 overflow-y-auto px-3 pb-4" aria-label="Workspace navigation">
           <div className="space-y-0.5">
             {navItems.map((item) => {
               const active = activeNav === item.id;
@@ -505,7 +532,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     type="search"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search documents..."
+                    placeholder="Search files or scanned OCR text..."
                     className="h-11 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-8 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 sm:text-sm dark:border-slate-700 dark:bg-[#161B22] dark:text-slate-100"
                   />
                   {search && (
@@ -816,6 +843,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                   : 'Saved locally'}
                               {doc.pageCount ? ` · ${doc.pageCount}p` : ''}
                             </p>
+                            {ocrMatchesByDocId.has(doc.id) && (
+                              <p className="mt-1 line-clamp-2 rounded bg-blue-50/80 px-2 py-1 text-[11px] text-blue-900 dark:bg-blue-950/50 dark:text-blue-200">
+                                OCR ({ocrMatchesByDocId.get(doc.id)!.pageCount}p):{' '}
+                                {ocrMatchesByDocId.get(doc.id)!.snippet}
+                              </p>
+                            )}
                           </button>
 
                           <div className="flex items-center gap-0.5 shrink-0">
@@ -871,6 +904,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
                               {TYPE_LABEL[doc.type]} · {formatRelativeTime(doc.updatedAt)} ·{' '}
                               {formatBytes(doc.sizeBytes)} · Local
                             </p>
+                            {ocrMatchesByDocId.has(doc.id) && (
+                              <p className="mt-0.5 truncate text-[11px] text-blue-700 dark:text-blue-300">
+                                OCR match ({ocrMatchesByDocId.get(doc.id)!.pageCount}p):{' '}
+                                {ocrMatchesByDocId.get(doc.id)!.snippet}
+                              </p>
+                            )}
                           </div>
                         </button>
                         <div className="flex items-center gap-1 shrink-0">

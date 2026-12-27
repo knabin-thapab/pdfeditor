@@ -212,7 +212,7 @@ export const ImageStudio: React.FC<ImageStudioProps> = ({
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-5xl flex-1 overflow-y-auto px-4 py-5 pb-12">
+      <main className="mx-auto min-h-0 w-full max-w-5xl flex-1 overflow-y-auto overscroll-contain px-4 py-5 pb-12">
         {/* PDF Output Controls */}
         <section className="mb-5 grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#161B22] sm:grid-cols-4">
           <div>

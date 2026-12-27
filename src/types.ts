@@ -50,6 +50,22 @@ export interface PdfPageMeta {
   height?: number;
 }
 
+export type CoverPageTemplate = 'academic' | 'editorial' | 'modern-split' | 'photo-backdrop';
+
+export interface CoverPageData {
+  enabled: boolean;
+  template: CoverPageTemplate;
+  kicker: string;
+  title: string;
+  subtitle: string;
+  author: string;
+  institution: string;
+  date: string;
+  accentColor: string;
+  backgroundImageUrl?: string;
+  scrimOpacity: number; // 0.15..0.8
+}
+
 export interface PdfDocState {
   pages: PdfPageMeta[];
   annotations: PdfAnnotation[];
@@ -57,6 +73,7 @@ export interface PdfDocState {
   extraBlobIds?: string[]; // merged PDF blob IDs stored in IndexedDB/OPFS
   zoom?: number;
   currentPage?: number;
+  coverPage?: CoverPageData;
 }
 
 export interface WordDocState {
@@ -69,6 +86,7 @@ export interface WordDocState {
   footerText: string;
   showPageNumbers: boolean;
   pageSize: 'A4' | 'Letter';
+  coverPage?: CoverPageData;
 }
 
 export interface SlideElement {

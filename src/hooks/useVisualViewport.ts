@@ -1,63 +1,46 @@
-import { useEffect, useState } from 'react';
-
-interface ViewportState {
-  height: number;
-  offsetTop: number;
-  keyboardOpen: boolean;
-  keyboardHeight: number;
-}
+import { useEffect } from 'react';
 
 /**
  * Tracks the real visible viewport on Android Chrome and iOS Safari
  * so full-screen editors and contextual toolbars sit cleanly right above
  * the software keyboard with zero layout clipping or discomfort.
  */
-export function useVisualViewport(): ViewportState {
-  const read = (): ViewportState => {
-    if (typeof window === 'undefined') {
-      return { height: 0, offsetTop: 0, keyboardOpen: false, keyboardHeight: 0 };
-    }
-    const vv = window.visualViewport;
-    const layoutH = window.innerHeight;
-    if (!vv) {
-      return { height: layoutH, offsetTop: 0, keyboardOpen: false, keyboardHeight: 0 };
-    }
-    const keyboardHeight = Math.max(0, Math.round(layoutH - vv.height - vv.offsetTop));
-    const active = document.activeElement;
-    const isTextFocused =
-      active instanceof HTMLInputElement ||
-      active instanceof HTMLTextAreaElement ||
-      (active instanceof HTMLElement && active.isContentEditable);
-
-    // Threshold avoids false positives from Chrome URL bar collapse/expand (~56-100px)
-    const keyboardOpen = keyboardHeight > 140 || (isTextFocused && keyboardHeight > 100);
-    return {
-      height: Math.round(vv.height),
-      offsetTop: Math.round(vv.offsetTop),
-      keyboardOpen,
-      keyboardHeight,
-    };
-  };
-
-  const [state, setState] = useState<ViewportState>(read);
-
+export function useVisualViewport(): void {
   useEffect(() => {
     const vv = window.visualViewport;
     let raf = 0;
+    let lastHeight = -1;
+    let lastKbOpen = false;
 
     const update = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        const next = read();
-        setState(next);
-        document.documentElement.style.setProperty('--vvh', `${next.height}px`);
-        document.documentElement.classList.toggle('kb-open', next.keyboardOpen);
+        const layoutH = window.innerHeight;
+        const visibleH = vv && vv.height > 100 ? Math.round(vv.height) : layoutH;
+        const offsetTop = vv ? Math.round(vv.offsetTop) : 0;
+        const keyboardHeight = Math.max(0, layoutH - visibleH - offsetTop);
+        const active = document.activeElement;
+        const isTextFocused =
+          active instanceof HTMLInputElement ||
+          active instanceof HTMLTextAreaElement ||
+          (active instanceof HTMLElement && active.isContentEditable);
+
+        const keyboardOpen = keyboardHeight > 140 || (isTextFocused && keyboardHeight > 100);
+
+        // Write CSS vars directly to avoid re-rendering the entire app tree while scrolling
+        if (visibleH > 100 && Math.abs(visibleH - lastHeight) >= 1) {
+          lastHeight = visibleH;
+          document.documentElement.style.setProperty('--vvh', `${visibleH}px`);
+        }
+        if (keyboardOpen !== lastKbOpen) {
+          lastKbOpen = keyboardOpen;
+          document.documentElement.classList.toggle('kb-open', keyboardOpen);
+        }
       });
     };
 
     update();
     vv?.addEventListener('resize', update);
-    vv?.addEventListener('scroll', update);
     window.addEventListener('resize', update);
     window.addEventListener('focusin', update);
     window.addEventListener('focusout', update);
@@ -65,13 +48,10 @@ export function useVisualViewport(): ViewportState {
     return () => {
       cancelAnimationFrame(raf);
       vv?.removeEventListener('resize', update);
-      vv?.removeEventListener('scroll', update);
       window.removeEventListener('resize', update);
       window.removeEventListener('focusin', update);
       window.removeEventListener('focusout', update);
       document.documentElement.classList.remove('kb-open');
     };
   }, []);
-
-  return state;
 }
