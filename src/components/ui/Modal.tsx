@@ -40,7 +40,7 @@ export const Modal: React.FC<ModalProps> = ({
       aria-label={title}
     >
       <div
-        className={`flex max-h-[88vh] w-full ${maxWidth} flex-col rounded-t-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-[#161B22] md:rounded-2xl`}
+        className={`flex max-h-[min(88dvh,var(--vvh,88dvh))] w-full ${maxWidth} flex-col rounded-t-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-[#161B22] md:rounded-2xl`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mx-auto mt-2.5 h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-600 md:hidden" />
@@ -62,7 +62,7 @@ export const Modal: React.FC<ModalProps> = ({
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">{children}</div>
+        <div className="scroll-touch min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-5 py-4">{children}</div>
         {footer && (
           <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-5 py-3.5 pb-safe dark:border-slate-700/80">
             {footer}

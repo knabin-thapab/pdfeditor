@@ -3,18 +3,23 @@
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    --font-body: 'DM Sans', system-ui, -apple-system, sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --font-display: 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+    --font-body: 'DM Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Noto Sans Devanagari', ui-monospace, monospace;
   }
 
   html, body {
+    height: 100%;
+    margin: 0;
     font-family: var(--font-body);
     -webkit-tap-highlight-color: transparent;
+    overflow: hidden;
   }
 
-  body {
-    overflow-x: clip;
+  #root {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
   }
 
   button, a, select, input, textarea {
@@ -32,10 +37,27 @@
 
 .studio-shell {
   height: var(--vvh, 100dvh);
-  max-height: 100dvh;
+  max-height: var(--vvh, 100dvh);
   min-height: 0;
+  min-width: 0;
   width: 100%;
   overflow: hidden;
+}
+
+/* Native smooth momentum scrolling on Android, iOS, and desktop */
+.scroll-touch {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+
+.scroll-touch-x {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+}
+
+.scroll-touch-both {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
 }
 
 .tabular-nums {
@@ -173,6 +195,11 @@
 }
 
 @media print {
+  html, body, #root, .studio-shell {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
   body * {
     visibility: hidden;
   }

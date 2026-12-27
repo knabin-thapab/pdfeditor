@@ -47,7 +47,8 @@ import type { CoverPageData, DocumentRecord, WordDocState } from '../../types';
 import { saveDocument, saveVersionSnapshot } from '../../lib/db';
 import { exportWordToDocx, importDocxToHtml } from '../../lib/docxEngine';
 import { PageBreakNode } from '../../lib/wordPageBreak';
-import { downloadBlob, processImageFile, sanitizeFileName } from '../../lib/utils';
+import { FontSize } from '../../lib/wordFontSize';
+import { downloadBlob, formatBytes, processImageFile, sanitizeFileName } from '../../lib/utils';
 import { useAutosave } from '../../hooks/useAutosave';
 import { SaveStatusIndicator } from '../ui/SaveStatusIndicator';
 import { Modal } from '../ui/Modal';
@@ -128,10 +129,12 @@ export const WordStudio: React.FC<WordStudioProps> = ({
   const [coverOpen, setCoverOpen] = useState(false);
   const [activePageIdx, setActivePageIdx] = useState(0);
   const [exporting, setExporting] = useState(false);
+  const [exportSheetOpen, setExportSheetOpen] = useState(false);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const docxInputRef = useRef<HTMLInputElement>(null);
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   const bodySheetRef = useRef<HTMLDivElement>(null);
+  const savedSelRef = useRef<{ from: number; to: number } | null>(null);
 
   const extensions = useMemo(
     () => [
@@ -139,6 +142,7 @@ export const WordStudio: React.FC<WordStudioProps> = ({
         heading: { levels: [1, 2, 3] },
       }),
       TextStyle,
+      FontSize,
       Color,
       FontFamily,
       Highlight.configure({ multicolor: true }),
@@ -161,11 +165,24 @@ export const WordStudio: React.FC<WordStudioProps> = ({
         class: 'nabin-prose',
       },
     },
+    onSelectionUpdate: ({ editor: ed }) => {
+      savedSelRef.current = { from: ed.state.selection.from, to: ed.state.selection.to };
+    },
     onUpdate: ({ editor: ed }) => {
       const html = ed.getHTML();
       setState((prev) => ({ ...prev, html }));
     },
   });
+
+  const keepSelectionChain = () => {
+    if (!editor) return null;
+    const saved = savedSelRef.current;
+    const chain = editor.chain().focus();
+    if (saved) {
+      return chain.setTextSelection(saved);
+    }
+    return chain;
+  };
 
   const autosave = useAutosave<{ state: WordDocState; title: string }>({
     value: { state, title },
@@ -174,12 +191,14 @@ export const WordStudio: React.FC<WordStudioProps> = ({
         ...doc,
         title: payload.title.trim() || 'Untitled Document',
         state: payload.state,
-        sizeBytes: new Blob([payload.state.html]).size,
         updatedAt: Date.now(),
         hasLocalChanges: true,
       };
-      await saveDocument(updated);
-      onDocUpdated(updated);
+      const saved = await saveDocument(updated);
+      onDocUpdated(saved);
+    },
+    onAutoSnapshot: async (payload) => {
+      await saveVersionSnapshot(doc.id, payload.state, 'Auto snapshot', true);
     },
   });
 
@@ -408,12 +427,17 @@ export const WordStudio: React.FC<WordStudioProps> = ({
               aria-label="Document title"
               className="w-full truncate rounded bg-transparent px-1 text-sm font-semibold text-slate-900 focus:bg-slate-100 focus:outline-none dark:text-slate-100 dark:focus:bg-slate-800"
             />
-            <div className="px-1">
+            <div className="flex items-center gap-2 px-1">
               <SaveStatusIndicator
                 status={autosave.status}
                 errorMessage={autosave.errorMessage}
                 onRetry={() => void autosave.saveNow()}
               />
+              {doc.sizeBytes > 0 && (
+                <span className="text-[11px] text-slate-400 tabular-nums">
+                  {formatBytes(doc.sizeBytes)}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -423,6 +447,7 @@ export const WordStudio: React.FC<WordStudioProps> = ({
             type="button"
             onClick={() => setCoverOpen(true)}
             title="Cover Page Editor"
+            aria-label={hasCover ? 'Edit Cover' : 'Cover'}
             className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
               hasCover
                 ? 'border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
@@ -434,42 +459,30 @@ export const WordStudio: React.FC<WordStudioProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => docxInputRef.current?.click()}
-            title="Import DOCX"
-            className="hidden h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 sm:flex"
-          >
-            <FileUp className="h-3.5 w-3.5" />
-            <span>Import DOCX</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleSaveCheckpoint()}
-            aria-label="Save checkpoint"
-            title="Save checkpoint"
-            className="hidden h-10 w-10 items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 sm:flex"
-          >
-            <History className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void handlePrintPdf()}
-            aria-label="Print or save PDF"
-            title="Print / Export PDF"
-            className="flex h-10 w-10 items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <Printer className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            disabled={exporting}
-            onClick={() => void handleExportDocx()}
-            className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap"
+            onClick={() => setExportSheetOpen(true)}
+            className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
           >
             <Download className="h-4 w-4" />
-            <span className="hidden sm:inline">{exporting ? 'Exporting...' : 'Export DOCX'}</span>
+            <span>Export</span>
           </button>
         </div>
       </header>
+
+      {/* Quota recovery banner (keeps work safe in memory if browser storage fills up) */}
+      {autosave.quotaExceeded && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+          <span className="min-w-0 truncate">
+            Storage full — your edits are kept in memory. Export DOCX now to avoid losing work.
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleExportDocx()}
+            className="shrink-0 rounded-lg bg-amber-700 px-3 py-1.5 font-medium text-white"
+          >
+            Export Copy
+          </button>
+        </div>
+      )}
 
       {/* Rich-Text Formatting Toolbar */}
       <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-200 bg-white px-2 py-1.5 dark:border-slate-800 dark:bg-[#131720] md:justify-center">
@@ -518,13 +531,23 @@ export const WordStudio: React.FC<WordStudioProps> = ({
 
         <select
           aria-label="Font family"
-          value={state.fontFamily}
+          value={
+            (editor?.getAttributes('textStyle').fontFamily as string | undefined) || state.fontFamily
+          }
+          onPointerDown={() => {
+            if (editor) {
+              savedSelRef.current = {
+                from: editor.state.selection.from,
+                to: editor.state.selection.to,
+              };
+            }
+          }}
           onChange={(e) => {
             const ff = e.target.value;
-            setState((prev) => ({ ...prev, fontFamily: ff }));
-            editor?.chain().focus().setFontFamily(ff).run();
+            const chain = keepSelectionChain();
+            if (chain) chain.setFontFamily(ff).run();
           }}
-          className="h-9 shrink-0 rounded border border-slate-200 bg-white px-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          className="h-10 shrink-0 rounded border border-slate-200 bg-white px-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
         >
           {FONT_FAMILIES.map((f) => (
             <option key={f.value} value={f.value}>
@@ -534,12 +557,30 @@ export const WordStudio: React.FC<WordStudioProps> = ({
         </select>
 
         <select
-          aria-label="Font size"
-          value={state.fontSize}
-          onChange={(e) => setState((prev) => ({ ...prev, fontSize: Number(e.target.value) }))}
-          className="h-9 w-16 shrink-0 rounded border border-slate-200 bg-white px-1.5 text-xs tabular-nums text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          aria-label="Selection font size"
+          title="Font size (selected text or newly typed)"
+          value={(() => {
+            const attr = editor?.getAttributes('textStyle').fontSize as string | undefined;
+            const parsed = attr ? parseInt(attr, 10) : NaN;
+            return Number.isFinite(parsed) ? parsed : state.fontSize;
+          })()}
+          onPointerDown={() => {
+            if (editor) {
+              savedSelRef.current = {
+                from: editor.state.selection.from,
+                to: editor.state.selection.to,
+              };
+            }
+          }}
+          onChange={(e) => {
+            const pt = Number(e.target.value);
+            if (!Number.isFinite(pt)) return;
+            const chain = keepSelectionChain();
+            if (chain) chain.setFontSize(`${pt}pt`).run();
+          }}
+          className="h-10 w-18 shrink-0 rounded border border-slate-200 bg-white px-1.5 text-xs tabular-nums text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
         >
-          {[10, 11, 12, 13, 14, 16, 18, 20, 24].map((s) => (
+          {[9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 36, 48].map((s) => (
             <option key={s} value={s}>
               {s} pt
             </option>
@@ -581,9 +622,13 @@ export const WordStudio: React.FC<WordStudioProps> = ({
             <button
               key={b.label}
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                if (e.pointerType === 'touch') e.preventDefault();
+              }}
               onClick={b.run}
               aria-label={b.label}
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded ${
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded ${
                 b.active
                   ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200'
                   : 'hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -595,23 +640,47 @@ export const WordStudio: React.FC<WordStudioProps> = ({
         })}
 
         <label
-          title="Text color"
-          className="relative flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-slate-100 dark:hover:bg-slate-800"
+          title="Text color (selected text or newly typed)"
+          onPointerDown={() => {
+            if (editor) {
+              savedSelRef.current = {
+                from: editor.state.selection.from,
+                to: editor.state.selection.to,
+              };
+            }
+          }}
+          className="relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-slate-100 dark:hover:bg-slate-800"
         >
-          <span className="text-xs font-bold underline decoration-2 decoration-blue-600">A</span>
+          <span
+            className="text-xs font-bold underline decoration-2"
+            style={{
+              textDecorationColor:
+                (editor?.getAttributes('textStyle').color as string | undefined) || '#1D4ED8',
+            }}
+          >
+            A
+          </span>
           <input
             type="color"
             aria-label="Text color"
-            onChange={(e) => editor?.chain().focus().setColor(e.target.value).run()}
+            value={(editor?.getAttributes('textStyle').color as string | undefined) || '#0F172A'}
+            onChange={(e) => {
+              const chain = keepSelectionChain();
+              if (chain) chain.setColor(e.target.value).run();
+            }}
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
           />
         </label>
 
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onPointerDown={(e) => {
+            if (e.pointerType === 'touch') e.preventDefault();
+          }}
           onClick={() => editor?.chain().focus().toggleHighlight({ color: '#FEF08A' }).run()}
           aria-label="Highlight text"
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded ${
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded ${
             editor?.isActive('highlight')
               ? 'bg-yellow-200 text-slate-900'
               : 'hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -633,9 +702,13 @@ export const WordStudio: React.FC<WordStudioProps> = ({
           <button
             key={align}
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onPointerDown={(e) => {
+              if (e.pointerType === 'touch') e.preventDefault();
+            }}
             onClick={() => editor?.chain().focus().setTextAlign(align).run()}
             aria-label={`Align ${align}`}
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded ${
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded ${
               editor?.isActive({ textAlign: align })
                 ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200'
                 : 'hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -747,7 +820,7 @@ export const WordStudio: React.FC<WordStudioProps> = ({
       )}
 
       {/* Document Page Canvas */}
-      <div ref={scrollAreaRef} className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-3 pb-16 md:p-8 md:pb-12">
+      <div ref={scrollAreaRef} className="scroll-touch-both min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-3 pb-24 md:p-8 md:pb-12">
         <div id="nabin-print-area" className="mx-auto space-y-6" style={{ maxWidth: `${pageWidthPx}px` }}>
           {state.coverPage?.enabled && (
             <div className="group relative break-after-page print:break-after-page">
@@ -1061,6 +1134,80 @@ export const WordStudio: React.FC<WordStudioProps> = ({
         onApply={handleApplyCover}
         onRemove={hasCover ? handleRemoveCover : undefined}
       />
+
+      {/* Unified Export & Import Bottom Sheet (all actions visible at 360px) */}
+      <Modal
+        open={exportSheetOpen}
+        onClose={() => setExportSheetOpen(false)}
+        title="Export & Import"
+        subtitle="DOCX, PDF print, import, and version checkpoints"
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={() => {
+              setExportSheetOpen(false);
+              void handleExportDocx();
+            }}
+            className="flex min-h-[48px] w-full items-center justify-between rounded-xl bg-blue-700 px-4 py-3 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-60"
+          >
+            <span className="flex items-center gap-2.5">
+              <Download className="h-4 w-4" />
+              <span>{exporting ? 'Exporting DOCX...' : 'Export DOCX'}</span>
+            </span>
+            <span className="text-xs text-blue-100">.docx</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setExportSheetOpen(false);
+              void handlePrintPdf();
+            }}
+            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-900 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+          >
+            <span className="flex items-center gap-2.5">
+              <Printer className="h-4 w-4" />
+              <span>Print / Save as PDF</span>
+            </span>
+            <span className="text-xs text-slate-500">.pdf</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setExportSheetOpen(false);
+              void handleSaveCheckpoint();
+            }}
+            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-900 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+          >
+            <span className="flex items-center gap-2.5">
+              <History className="h-4 w-4" />
+              <span>Save Version Checkpoint</span>
+            </span>
+            <span className="text-xs text-slate-500">Local</span>
+          </button>
+
+          <div className="border-t border-slate-200 pt-2.5 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => {
+                setExportSheetOpen(false);
+                docxInputRef.current?.click();
+              }}
+              className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-dashed border-slate-300 px-4 py-3 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <span className="flex items-center gap-2.5">
+                <FileUp className="h-4 w-4" />
+                <span>Import DOCX</span>
+              </span>
+              <span className="text-xs text-slate-500">Replace doc</span>
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

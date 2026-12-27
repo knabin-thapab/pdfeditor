@@ -10,7 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { DocumentRecord, ImagePdfState, ImageStudioItem } from '../../types';
-import { saveDocument } from '../../lib/db';
+import { saveDocument, saveVersionSnapshot } from '../../lib/db';
 import { buildPdfFromImages } from '../../lib/pdfEngine';
 import {
   downloadBlob,
@@ -21,6 +21,7 @@ import {
 } from '../../lib/utils';
 import { useAutosave } from '../../hooks/useAutosave';
 import { SaveStatusIndicator } from '../ui/SaveStatusIndicator';
+import { Modal } from '../ui/Modal';
 
 interface ImageStudioProps {
   doc: DocumentRecord;
@@ -48,6 +49,7 @@ export const ImageStudio: React.FC<ImageStudioProps> = ({
   const [state, setState] = useState<ImagePdfState>(initialState);
   const [title, setTitle] = useState(doc.title);
   const [building, setBuilding] = useState(false);
+  const [exportSheetOpen, setExportSheetOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const autosave = useAutosave<{ state: ImagePdfState; title: string }>({
@@ -64,8 +66,11 @@ export const ImageStudio: React.FC<ImageStudioProps> = ({
         updatedAt: Date.now(),
         hasLocalChanges: true,
       };
-      await saveDocument(updated);
-      onDocUpdated(updated);
+      const saved = await saveDocument(updated);
+      onDocUpdated(saved);
+    },
+    onAutoSnapshot: async (payload) => {
+      await saveVersionSnapshot(doc.id, payload.state, 'Auto-save', true);
     },
   });
 
@@ -193,26 +198,34 @@ export const ImageStudio: React.FC<ImageStudioProps> = ({
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            disabled={building || state.items.length === 0}
-            onClick={() => void handleExportPdf(true)}
-            className="hidden min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 px-3 text-xs font-medium hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800 sm:flex"
-          >
-            <Save className="h-3.5 w-3.5" />
-            <span>Save to Workspace</span>
-          </button>
-          <button
-            type="button"
-            disabled={building || state.items.length === 0}
-            onClick={() => void handleExportPdf(false)}
-            className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+            onClick={() => setExportSheetOpen(true)}
+            className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 whitespace-nowrap"
           >
             <Download className="h-4 w-4" />
-            <span>{building ? 'Building...' : 'Export PDF'}</span>
+            <span>{building ? 'Building...' : 'Export'}</span>
           </button>
         </div>
       </header>
 
-      <main className="mx-auto min-h-0 w-full max-w-5xl flex-1 overflow-y-auto overscroll-contain px-4 py-5 pb-12">
+      {/* Quota recovery banner */}
+      {autosave.quotaExceeded && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+          <span className="min-w-0 truncate">
+            Storage full — edits are kept safely in memory. Export PDF now to avoid losing work.
+          </span>
+          <button
+            type="button"
+            disabled={state.items.length === 0 || building}
+            onClick={() => void handleExportPdf(false)}
+            className="shrink-0 rounded bg-amber-700 px-2.5 py-1 font-medium text-white hover:bg-amber-800 disabled:opacity-50"
+          >
+            Export PDF
+          </button>
+        </div>
+      )}
+
+      <main className="scroll-touch min-h-0 min-w-0 w-full flex-1 overflow-y-auto overscroll-y-contain px-4 py-5 pb-16">
+        <div className="mx-auto w-full max-w-5xl">
         {/* PDF Output Controls */}
         <section className="mb-5 grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#161B22] sm:grid-cols-4">
           <div>
@@ -423,7 +436,67 @@ export const ImageStudio: React.FC<ImageStudioProps> = ({
             ))}
           </div>
         )}
+        </div>
       </main>
+      {/* Unified Export & Import Bottom Sheet (all actions visible at 360px) */}
+      <Modal
+        open={exportSheetOpen}
+        onClose={() => setExportSheetOpen(false)}
+        title="Export & Import"
+        subtitle={`${state.items.length} images · ${estimatedPages} PDF ${estimatedPages === 1 ? 'page' : 'pages'}`}
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            disabled={building || state.items.length === 0}
+            onClick={() => {
+              setExportSheetOpen(false);
+              void handleExportPdf(false);
+            }}
+            className="flex min-h-[48px] w-full items-center justify-between rounded-xl bg-emerald-700 px-4 py-3 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+          >
+            <span className="flex items-center gap-2.5">
+              <Download className="h-4 w-4" />
+              <span>{building ? 'Building PDF...' : 'Export PDF'}</span>
+            </span>
+            <span className="text-xs text-emerald-100">.pdf</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={building || state.items.length === 0}
+            onClick={() => {
+              setExportSheetOpen(false);
+              void handleExportPdf(true);
+            }}
+            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-900 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+          >
+            <span className="flex items-center gap-2.5">
+              <Save className="h-4 w-4" />
+              <span>Save PDF to Workspace</span>
+            </span>
+            <span className="text-xs text-slate-500">Edit later</span>
+          </button>
+
+          <div className="border-t border-slate-200 pt-2.5 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => {
+                setExportSheetOpen(false);
+                fileInputRef.current?.click();
+              }}
+              className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-dashed border-slate-300 px-4 py-3 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <span className="flex items-center gap-2.5">
+                <ImagePlus className="h-4 w-4" />
+                <span>Add Images</span>
+              </span>
+              <span className="text-xs text-slate-500">JPG, PNG, WebP</span>
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

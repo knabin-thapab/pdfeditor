@@ -398,16 +398,16 @@ export const CoverPageEditor: React.FC<CoverPageEditorProps> = ({
       </header>
 
       {/* Main Split Workspace */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:flex-row">
         {/* Visual Editable Front Page Preview */}
-        <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto overscroll-contain p-4 pb-10 md:p-8">
+        <div className="scroll-touch flex min-h-0 min-w-0 flex-1 flex-col items-center overflow-y-auto overscroll-y-contain p-4 pb-10 md:p-8">
           <div className="my-auto w-full max-w-[460px]">
             <CoverPagePreview data={draft} editable onChange={patch} />
           </div>
         </div>
 
         {/* Template & Styling Controls */}
-        <aside className="max-h-[45%] shrink-0 overflow-y-auto overscroll-contain border-t border-slate-200 bg-white p-4 pb-safe dark:border-slate-800 dark:bg-[#131720] lg:max-h-none lg:w-80 lg:border-l lg:border-t-0">
+        <aside className="scroll-touch max-h-[45%] min-h-0 shrink-0 overflow-y-auto overscroll-y-contain border-t border-slate-200 bg-white p-4 pb-safe dark:border-slate-800 dark:bg-[#131720] lg:max-h-none lg:w-80 lg:border-l lg:border-t-0">
           <div className="space-y-5 text-sm">
             <div>
               <h3 className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-400">

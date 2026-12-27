@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArchiveRestore,
   Download,
@@ -7,17 +7,32 @@ import {
   Moon,
   ShieldCheck,
   Sun,
+  Trash2,
 } from 'lucide-react';
-import type { StorageQuotaInfo, ThemeMode } from '../types';
-import { formatBytes, downloadBlob } from '../lib/utils';
+import type {
+  DocStorageBreakdown,
+  StorageQuotaInfo,
+  ThemeMode,
+  TrashRetentionKey,
+} from '../types';
+import { TRASH_RETENTION_LABEL, downloadBlob, formatBytes } from '../lib/utils';
 import { exportWorkspaceBackup, restoreWorkspaceBackup } from '../lib/backupEngine';
-import { requestPersistentStorage } from '../lib/db';
+import {
+  MAX_AUTO_VERSIONS,
+  cleanupUnusedStorage,
+  getDetailedStorageReport,
+  getStorageBreakdown,
+  requestPersistentStorage,
+  type DetailedStorageReport,
+} from '../lib/db';
 import { PWAInstallButton } from './ui/PWAInstallButton';
 
 interface SettingsViewProps {
   theme: ThemeMode;
   onToggleTheme: (next: ThemeMode) => void;
   quota: StorageQuotaInfo;
+  trashRetention: TrashRetentionKey;
+  onChangeTrashRetention: (next: TrashRetentionKey) => void;
   onRefreshData: () => Promise<void>;
   onSeedBctFolders: () => void;
   onNotify: (msg: string, type?: 'info' | 'success' | 'error') => void;
@@ -29,14 +44,68 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   theme,
   onToggleTheme,
   quota,
+  trashRetention,
+  onChangeTrashRetention,
   onRefreshData,
   onSeedBctFolders,
   onNotify,
   docCount,
   folderCount,
 }) => {
-  const [busy, setBusy] = useState<'backup' | 'restore' | 'persist' | null>(null);
+  const [busy, setBusy] = useState<'backup' | 'restore' | 'persist' | 'cleanup' | 'ocr-clean' | null>(null);
+  const [breakdown, setBreakdown] = useState<{
+    items: DocStorageBreakdown[];
+    totalAssetBytes: number;
+    dedupAssetCount: number;
+    totalBlobBytes: number;
+  } | null>(null);
+  const [report, setReport] = useState<DetailedStorageReport | null>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
+
+  const loadReports = async () => {
+    try {
+      const [b, r] = await Promise.all([
+        getStorageBreakdown(),
+        getDetailedStorageReport(),
+      ]);
+      setBreakdown(b);
+      setReport(r);
+    } catch {
+      // Keep UI responsive even if storage inspection fails
+    }
+  };
+
+  useEffect(() => {
+    void loadReports();
+  }, [docCount, quota.usage]);
+
+  const handleCleanup = async (clearOcr: boolean) => {
+    setBusy(clearOcr ? 'ocr-clean' : 'cleanup');
+    try {
+      const res = await cleanupUnusedStorage({
+        clearAppCache: !clearOcr,
+        clearOcrCache: clearOcr,
+        clearFontCache: false,
+        clearAutoVersions: !clearOcr,
+      });
+      await onRefreshData();
+      await loadReports();
+      const parts: string[] = [];
+      if (res.removedCaches > 0) parts.push(`${res.removedCaches} cache${res.removedCaches > 1 ? 's' : ''}`);
+      if (res.removedOrphans > 0) parts.push(`${res.removedOrphans} unused file${res.removedOrphans > 1 ? 's' : ''}`);
+      if (res.removedAutoVersions > 0) parts.push(`${res.removedAutoVersions} auto version${res.removedAutoVersions > 1 ? 's' : ''}`);
+      onNotify(
+        parts.length > 0
+          ? `Cleaned ${parts.join(', ')}. Live documents kept safe.`
+          : 'Storage is already clean. Remaining MB is reserved by your browser/OS.',
+        'success'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Cleanup failed.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const handleExportBackup = async () => {
     setBusy('backup');
@@ -184,7 +253,134 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span>Request Persistent Storage</span>
             </button>
           )}
+          <button
+            type="button"
+            disabled={busy === 'cleanup'}
+            onClick={() => void handleCleanup(false)}
+            className="flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          >
+            <Trash2 className="h-4 w-4" />
+            <span>{busy === 'cleanup' ? 'Cleaning...' : 'Free Up Cache & Unused Files'}</span>
+          </button>
+          {report && report.ocrCacheBytes > 0 && (
+            <button
+              type="button"
+              disabled={busy === 'ocr-clean'}
+              onClick={() => void handleCleanup(true)}
+              className="flex min-h-[42px] items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-60 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+            >
+              <span>{busy === 'ocr-clean' ? 'Clearing...' : `Clear OCR Cache (${formatBytes(report.ocrCacheBytes)})`}</span>
+            </button>
+          )}
           <PWAInstallButton compact />
+        </div>
+
+        {/* Where the browser quota usage actually lives */}
+        {report && (
+          <div className="mt-4 grid grid-cols-2 gap-2 rounded-lg bg-slate-50 p-3 text-[11px] text-slate-600 dark:bg-slate-900/60 dark:text-slate-400 sm:grid-cols-3">
+            <div>
+              <p className="text-slate-400">App cache ({report.cacheEntryCount} files)</p>
+              <p className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
+                {formatBytes(report.browserCacheBytes ?? report.appCacheBytes + report.ocrCacheBytes + report.fontCacheBytes)}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-400">Orphaned / leftover</p>
+              <p className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
+                {formatBytes(report.orphanBlobBytes + report.orphanOpfsBytes + report.orphanAssetBytes)}
+                {report.orphanBlobCount + report.orphanOpfsCount + report.orphanAssetCount + report.orphanVersionCount > 0
+                  ? ` (${report.orphanBlobCount + report.orphanOpfsCount + report.orphanAssetCount + report.orphanVersionCount})`
+                  : ''}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-400">Browser DB / OPFS</p>
+              <p className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
+                {report.browserIdbBytes !== null || report.browserFileSystemBytes !== null
+                  ? formatBytes((report.browserIdbBytes ?? 0) + (report.browserFileSystemBytes ?? 0))
+                  : formatBytes(breakdown?.totalBlobBytes ?? 0)}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Per-document storage breakdown */}
+        {breakdown && (
+          <div className="mt-5 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                Space used per document
+              </span>
+              <span className="tabular-nums">
+                {breakdown.dedupAssetCount} shared images ({formatBytes(breakdown.totalAssetBytes)}) · max {MAX_AUTO_VERSIONS} auto versions/doc
+              </span>
+            </div>
+            {breakdown.items.length === 0 ? (
+              <p className="mt-2 text-xs text-slate-500">No documents saved yet.</p>
+            ) : (
+              <div className="mt-2.5 max-h-60 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-700">
+                {breakdown.items.map((item) => (
+                  <div
+                    key={item.docId}
+                    className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-slate-900 dark:text-slate-100">
+                        {item.title}
+                        {item.deleted ? ' (Trash)' : ''}
+                      </p>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        {item.type.toUpperCase()} · {item.versionCount}{' '}
+                        {item.versionCount === 1 ? 'version' : 'versions'}
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-mono font-medium tabular-nums text-slate-700 dark:text-slate-300">
+                      {formatBytes(item.bytes)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Trash Auto-Empty Retention */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#161B22]">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Trash Auto-Empty
+            </h2>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              Deleted items are permanently removed after{' '}
+              <strong>{TRASH_RETENTION_LABEL[trashRetention]}</strong> to free up device storage.
+            </p>
+          </div>
+          <Trash2 className="h-5 w-5 shrink-0 text-slate-400" />
+        </div>
+        <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          {(
+            [
+              { key: '24h', label: '24 hours' },
+              { key: '3d', label: '3 days' },
+              { key: '7d', label: '7 days' },
+              { key: '30d', label: '30 days' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => onChangeTrashRetention(opt.key)}
+              className={`min-h-[44px] rounded-lg border px-3 text-xs font-medium transition-colors ${
+                trashRetention === opt.key
+                  ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
+                  : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
       </section>
 

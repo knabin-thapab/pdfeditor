@@ -91,7 +91,7 @@ export const PageThumbnailDrawer: React.FC<PageThumbnailDrawerProps> = ({
         </div>
 
         {/* Scrollable Reorderable Thumbnail List */}
-        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain p-3 pb-safe">
+        <div className="scroll-touch min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-y-contain p-3 pb-safe">
           {pages.map((page, idx) => {
             const isActive = idx === activeIndex;
             const isDragging = dragIndex === idx;

@@ -1,4 +1,5 @@
-const CACHE_NAME = 'nabin-workspace-v1';
+const CACHE_NAME = 'nabin-workspace-v3';
+const PRESERVED_CACHES = new Set([CACHE_NAME, 'nabin-fonts-v1', 'nabin-ocr-v1']);
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -9,6 +10,22 @@ const APP_SHELL = [
   '/apple-touch-icon.png',
   '/pdf.worker.min.mjs',
 ];
+
+function shouldSkipAppCache(url) {
+  const p = url.pathname;
+  // Never cache Vite dev server modules, source files, or HMR endpoints
+  if (
+    p.startsWith('/@') ||
+    p.startsWith('/node_modules/') ||
+    p.startsWith('/src/') ||
+    p.includes('.hot-update.') ||
+    url.search.includes('v=') ||
+    url.search.includes('t=')
+  ) {
+    return true;
+  }
+  return false;
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -22,7 +39,11 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(
+        keys
+          .filter((k) => !PRESERVED_CACHES.has(k))
+          .map((k) => caches.delete(k))
+      )
     )
   );
   self.clients.claim();
@@ -31,6 +52,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
+  if (request.headers.has('range')) return;
 
   const url = new URL(request.url);
 
@@ -83,13 +105,18 @@ self.addEventListener('fetch', (event) => {
   // Only handle same-origin requests
   if (url.origin !== self.location.origin) return;
 
+  // Never cache dev-server module graphs / transient requests
+  if (shouldSkipAppCache(url)) return;
+
   // Navigation requests: network first with cached shell fallback
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
           return res;
         })
         .catch(async () => {
@@ -106,7 +133,7 @@ self.addEventListener('fetch', (event) => {
       const cached = await cache.match(request);
       const networkFetch = fetch(request)
         .then((res) => {
-          if (res.ok) cache.put(request, res.clone());
+          if (res.ok && res.type === 'basic') cache.put(request, res.clone());
           return res;
         })
         .catch(() => cached);

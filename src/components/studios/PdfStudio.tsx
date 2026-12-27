@@ -1,18 +1,22 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Bold,
   BookOpen,
+  Check,
   ChevronLeft,
   ChevronRight,
   Circle,
   Copy,
   Download,
+  FileImage,
   FilePenLine,
   FilePlus,
   Highlighter,
   History,
   ImagePlus,
+  Italic,
   Layers,
   Minus,
   MousePointer2,
@@ -30,21 +34,35 @@ import {
   Type,
   Underline,
   Undo2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { CoverPageData, DocumentRecord, PdfAnnotation, PdfDocState, PdfPageMeta } from '../../types';
+import type { CoverPageData, DocumentRecord, PdfAnnotation, PdfDocState, PdfPageMeta, RichTextRun } from '../../types';
 import { loadBlob, saveBlob, saveDocument, saveVersionSnapshot } from '../../lib/db';
 import {
   closePdfDoc,
   exportEditedPdf,
   extractPdfTextBlocks,
   generatePdfThumbnail,
+  isRenderingCancelledError,
   openPdfFromBlob,
   renderPdfPageToCanvas,
   type ExtractedPdfTextBlock,
   type LoadedPdfDoc,
+  type PdfRenderTask,
+  type RenderedPageMetrics,
 } from '../../lib/pdfEngine';
+import {
+  buildSmoothSvgPath,
+  pdfHistoryReducer,
+  pickMedianColorHex,
+  pickTextInkHex,
+  resolveAnnotationFontSizePt,
+  simplifyPointerPoints,
+  visualFontSizeToCssPx,
+} from '../../lib/pdfGeometry';
+import { normalizeRuns } from '../../lib/richText';
 import { buildCoverPagePdfBlob } from '../../lib/coverPdfEngine';
 import { renderPageForOcr } from '../../lib/ocrEngine';
 import { downloadBlob, processImageFile, sanitizeFileName, uid } from '../../lib/utils';
@@ -52,6 +70,11 @@ import { useAutosave } from '../../hooks/useAutosave';
 import { SaveStatusIndicator } from '../ui/SaveStatusIndicator';
 import { Modal } from '../ui/Modal';
 import { PageThumbnailDrawer, type DrawerPageItem } from '../ui/PageThumbnailDrawer';
+import {
+  RichTextRunEditor,
+  RichTextRunsView,
+  type RichTextRunEditorHandle,
+} from '../ui/RichTextRunEditor';
 import { CoverPageEditor } from '../CoverPageEditor';
 import { OcrScannerModal } from '../OcrScannerModal';
 
@@ -96,6 +119,24 @@ function parsePageSelection(input: string, maxPages: number): number[] {
   return Array.from(out).sort((a, b) => a - b);
 }
 
+function cssFamilyForAnnotation(ann: PdfAnnotation): string {
+  if (ann.fontFamily === 'times') {
+    return '"Times New Roman", Times, Georgia, serif';
+  }
+  if (ann.fontFamily === 'courier') {
+    return '"JetBrains Mono", "Courier New", Courier, monospace';
+  }
+  return '"DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif';
+}
+
+interface PendingTextEdit {
+  annId: string;
+  isNew: boolean;
+  isReplacement: boolean;
+  originalText: string;
+  snapshotBeforeEdit: PdfDocState;
+}
+
 export const PdfStudio: React.FC<PdfStudioProps> = ({
   doc,
   onBack,
@@ -111,13 +152,25 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     currentPage: 0,
   };
 
-  const [state, setState] = useState<PdfDocState>(initialState);
-  const [undoStack, setUndoStack] = useState<PdfDocState[]>([]);
-  const [redoStack, setRedoStack] = useState<PdfDocState[]>([]);
+  // Atomic Undo/Redo history reducer — immune to stale closures, duplicates, and page switching
+  const [history, dispatchHistory] = useReducer(pdfHistoryReducer, {
+    past: [],
+    present: initialState,
+    future: [],
+  });
+  const state = history.present;
+  const canUndo = history.past.length > 0;
+  const canRedo = history.future.length > 0;
+
   const [currentPageIdx, setCurrentPageIdx] = useState<number>(
     Math.min(initialState.currentPage || 0, Math.max(0, initialState.pages.length - 1))
   );
   const [zoom, setZoom] = useState<number>(initialState.zoom || 1);
+  const [pinchPreviewScale, setPinchPreviewScale] = useState<number>(1);
+  const [containerWidth, setContainerWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? Math.min(window.innerWidth - 24, 900) : 760
+  );
+
   const [tool, setTool] = useState<PdfTool>('select');
   const [color, setColor] = useState<string>('#1D4ED8');
   const [strokeWidth, setStrokeWidth] = useState<number>(3);
@@ -126,7 +179,14 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
 
   const [loadingPdf, setLoadingPdf] = useState(true);
   const [pdfError, setPdfError] = useState<string | null>(null);
-  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 595, height: 842 });
+  const [canvasMetrics, setCanvasMetrics] = useState<RenderedPageMetrics>({
+    width: 595,
+    height: 842,
+    pageWidthPt: 595.28,
+    pageHeightPt: 841.89,
+    rotation: 0,
+    scale: 1,
+  });
   const [exporting, setExporting] = useState(false);
 
   // Modals & Drawers
@@ -134,6 +194,10 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [coverOpen, setCoverOpen] = useState(false);
   const [pageThumbs, setPageThumbs] = useState<Record<string, string>>({});
+  const thumbsInFlightRef = useRef<Set<string>>(new Set());
+  const pageThumbsRef = useRef<Record<string, string>>({});
+  pageThumbsRef.current = pageThumbs;
+
   const [signModalOpen, setSignModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [extractRange, setExtractRange] = useState('1');
@@ -141,10 +205,23 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   const [showInfoBar, setShowInfoBar] = useState(true);
   const [detectedTextBlocks, setDetectedTextBlocks] = useState<ExtractedPdfTextBlock[]>([]);
   const [scanningText, setScanningText] = useState(false);
+
   const stateRef = useRef<PdfDocState>(state);
   stateRef.current = state;
 
+  const pendingEditRef = useRef<PendingTextEdit | null>(null);
+  const runEditorRef = useRef<RichTextRunEditorHandle>(null);
+  const [activeRunStyle, setActiveRunStyle] = useState<{
+    bold: boolean;
+    italic: boolean;
+    color: string;
+    fontSize: number;
+    hasSelection: boolean;
+  }>({ bold: false, italic: false, color: '#111827', fontSize: 12, hasSelection: false });
+
   const loadedPdfsRef = useRef<Map<string, LoadedPdfDoc>>(new Map());
+  const activeRenderTaskRef = useRef<PdfRenderTask | null>(null);
+  const scrollViewportRef = useRef<HTMLDivElement>(null);
   const pdfCanvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -162,10 +239,12 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     origY?: number;
     origW?: number;
     origH?: number;
+    snapshotBeforeGesture?: PdfDocState;
     draftAnn?: PdfAnnotation;
+    pointerId?: number;
   } | null>(null);
   const [draftAnn, setDraftAnn] = useState<PdfAnnotation | null>(null);
-  const pinchDistRef = useRef<number | null>(null);
+  const pinchStateRef = useRef<{ initialDist: number; initialZoom: number; currentScale: number } | null>(null);
 
   const autosave = useAutosave<PdfDocState>({
     value: state,
@@ -177,50 +256,146 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         updatedAt: Date.now(),
         hasLocalChanges: true,
       };
-      await saveDocument(updated);
-      onDocUpdated(updated);
+      const saved = await saveDocument(updated);
+      onDocUpdated(saved);
+    },
+    onAutoSnapshot: async (nextState) => {
+      await saveVersionSnapshot(doc.id, { ...nextState, zoom, currentPage: currentPageIdx }, 'Auto-save', true);
     },
   });
 
-  const pushState = useCallback(
-    (updater: (prev: PdfDocState) => PdfDocState) => {
-      setState((prev) => {
-        const next = updater(prev);
-        setUndoStack((u) => [...u.slice(-24), prev]);
-        setRedoStack([]);
-        return next;
+  const pushState = useCallback((updater: (prev: PdfDocState) => PdfDocState) => {
+    dispatchHistory({ type: 'UPDATE', updater });
+  }, []);
+
+  /**
+   * Commits the currently open text edit cleanly.
+   * - If it's a brand-new replacement and the user didn't change the text (or emptied it),
+   *   restores the exact pre-edit state so ZERO unwanted white patches are left behind!
+   * - If it's a brand-new Add Text box left blank, removes it cleanly!
+   * - If text actually changed, keeps the single atomic history entry from before editing started!
+   */
+  const commitActiveTextEdit = useCallback((mode: 'commit' | 'cancel' = 'commit') => {
+    const pending = pendingEditRef.current;
+    if (!pending) {
+      setEditingTextId(null);
+      return;
+    }
+    pendingEditRef.current = null;
+    setEditingTextId(null);
+
+    const current = stateRef.current;
+    const editedAnn = current.annotations.find((a) => a.id === pending.annId);
+
+    if (mode === 'cancel') {
+      dispatchHistory({ type: 'REPLACE_PRESENT', next: pending.snapshotBeforeEdit });
+      if (pending.isNew) setSelectedAnnId(null);
+      return;
+    }
+
+    if (!editedAnn) return;
+
+    const trimmed = (editedAnn.text || '').trim();
+    const unchanged = editedAnn.text === pending.originalText;
+
+    if (pending.isNew) {
+      if ((pending.isReplacement && unchanged) || (!pending.isReplacement && trimmed.length === 0)) {
+        // Restore cleanly with zero orphaned overlay or history entry
+        dispatchHistory({ type: 'REPLACE_PRESENT', next: pending.snapshotBeforeEdit });
+        setSelectedAnnId(null);
+        return;
+      }
+      // If replacement text was cleared entirely, delete the replacement? No, allow deliberate text deletion
+      // (clearing original PDF text intentionally keeps the cover mask!).
+      dispatchHistory({
+        type: 'FINALIZE_GESTURE',
+        snapshotBeforeGesture: pending.snapshotBeforeEdit,
       });
+      return;
+    }
+
+    // Existing annotation edited
+    if (unchanged) {
+      return;
+    }
+    if (!pending.isReplacement && trimmed.length === 0) {
+      // Deleting all text of a non-replacement Add Text box removes it cleanly
+      const withoutEmpty: PdfDocState = {
+        ...current,
+        annotations: current.annotations.filter((a) => a.id !== pending.annId),
+      };
+      dispatchHistory({ type: 'REPLACE_PRESENT', next: withoutEmpty });
+      dispatchHistory({
+        type: 'FINALIZE_GESTURE',
+        snapshotBeforeGesture: pending.snapshotBeforeEdit,
+      });
+      setSelectedAnnId(null);
+      return;
+    }
+    dispatchHistory({
+      type: 'FINALIZE_GESTURE',
+      snapshotBeforeGesture: pending.snapshotBeforeEdit,
+    });
+  }, []);
+
+  const switchTool = useCallback(
+    (nextTool: PdfTool) => {
+      if (pendingEditRef.current) {
+        commitActiveTextEdit('commit');
+      }
+      if (nextTool !== 'select') {
+        setSelectedAnnId(null);
+      }
+      setTool(nextTool);
     },
-    []
+    [commitActiveTextEdit]
   );
 
   const handleUndo = useCallback(() => {
-    setUndoStack((u) => {
-      if (u.length === 0) return u;
-      const previous = u[u.length - 1];
-      setRedoStack((r) => [...r, state]);
-      setState(previous);
-      setSelectedAnnId(null);
-      return u.slice(0, -1);
-    });
-  }, [state]);
+    if (pendingEditRef.current) {
+      commitActiveTextEdit('cancel');
+      return;
+    }
+    dispatchHistory({ type: 'UNDO' });
+    setSelectedAnnId(null);
+    setEditingTextId(null);
+  }, [commitActiveTextEdit]);
 
   const handleRedo = useCallback(() => {
-    setRedoStack((r) => {
-      if (r.length === 0) return r;
-      const next = r[r.length - 1];
-      setUndoStack((u) => [...u, state]);
-      setState(next);
-      setSelectedAnnId(null);
-      return r.slice(0, -1);
-    });
-  }, [state]);
+    if (pendingEditRef.current) {
+      commitActiveTextEdit('commit');
+    }
+    dispatchHistory({ type: 'REDO' });
+    setSelectedAnnId(null);
+    setEditingTextId(null);
+  }, [commitActiveTextEdit]);
+
+  // Track real scroll viewport width with ResizeObserver (works across desktop, tablet, mobile resize)
+  useEffect(() => {
+    const el = scrollViewportRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const updateSize = () => {
+      const style = window.getComputedStyle(el);
+      const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const avail = Math.max(240, Math.min(el.clientWidth - padX, 920));
+      setContainerWidth(avail);
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Keyboard shortcuts on desktop
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea') return;
+      if (e.key === 'Escape' && pendingEditRef.current) {
+        e.preventDefault();
+        commitActiveTextEdit('cancel');
+        return;
+      }
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void autosave.saveNow();
@@ -229,6 +404,9 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAnnId) {
         e.preventDefault();
         pushState((prev) => ({
@@ -240,7 +418,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [autosave, handleRedo, handleUndo, onNotify, pushState, selectedAnnId]);
+  }, [autosave, commitActiveTextEdit, handleRedo, handleUndo, onNotify, pushState, selectedAnnId]);
 
   // Load original & extra PDF blobs via PDF.js
   useEffect(() => {
@@ -253,17 +431,25 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           const blob = await loadBlob(doc.originalBlobKey);
           if (blob) {
             const pdf = await openPdfFromBlob(blob);
-            if (!cancelled) loadedPdfsRef.current.set('original', pdf);
-          } else if (state.pages.some((p) => p.sourceDocKey === 'original')) {
+            if (!cancelled) {
+              loadedPdfsRef.current.set('original', pdf);
+            } else {
+              void closePdfDoc(pdf);
+            }
+          } else if (stateRef.current.pages.some((p) => p.sourceDocKey === 'original')) {
             throw new Error('Original PDF file could not be found in local storage.');
           }
         }
-        for (const extraId of state.extraBlobIds || []) {
+        for (const extraId of stateRef.current.extraBlobIds || []) {
           if (!loadedPdfsRef.current.has(extraId)) {
             const blob = await loadBlob(extraId);
             if (blob) {
               const pdf = await openPdfFromBlob(blob);
-              if (!cancelled) loadedPdfsRef.current.set(extraId, pdf);
+              if (!cancelled) {
+                loadedPdfsRef.current.set(extraId, pdf);
+              } else {
+                void closePdfDoc(pdf);
+              }
             }
           }
         }
@@ -279,12 +465,18 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [doc.originalBlobKey, state.extraBlobIds]);
+  }, [doc.originalBlobKey, state.extraBlobIds?.length]);
 
-  // Cleanup PDF.js proxies on unmount
+  // Cleanup PDF.js proxies & render tasks on unmount
   useEffect(() => {
     const cache = loadedPdfsRef.current;
     return () => {
+      try {
+        activeRenderTaskRef.current?.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+      activeRenderTaskRef.current = null;
       cache.forEach((pdf) => {
         void closePdfDoc(pdf);
       });
@@ -294,55 +486,105 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
 
   const currentPageMeta: PdfPageMeta | undefined = state.pages[currentPageIdx];
 
-  // Render active page
+  // Render active page with strict cancellation so concurrent zoom/switch never corrupts canvas
   useEffect(() => {
     let active = true;
+    // Cancel any previous in-flight render task immediately
+    if (activeRenderTaskRef.current) {
+      try {
+        activeRenderTaskRef.current.cancel();
+      } catch {
+        // Ignore
+      }
+      activeRenderTaskRef.current = null;
+    }
+
     const render = async () => {
       if (loadingPdf || !pdfCanvasRef.current || !currentPageMeta) return;
       const canvas = pdfCanvasRef.current;
-      const containerW = Math.min(window.innerWidth - 32, 860);
-      const baseW = currentPageMeta.width || 595;
-      const fitScale = Math.max(0.4, containerW / baseW);
-      const effectiveScale = Math.min(3.2, fitScale * zoom);
+
+      // Determine true visual unscaled dimensions accounting for rotation
+      const isSwapped = ((currentPageMeta.rotation || 0) % 180) !== 0;
+      const rawW = currentPageMeta.width || 595.28;
+      const rawH = currentPageMeta.height || 841.89;
+      const approxVisualW = isSwapped ? rawH : rawW;
+      const fitScale = Math.max(0.35, containerWidth / Math.max(1, approxVisualW));
+      const effectiveScale = Math.min(3.5, fitScale * zoom);
 
       if (currentPageMeta.sourceDocKey === 'blank') {
-        const w = Math.round((currentPageMeta.width || 595) * effectiveScale);
-        const h = Math.round((currentPageMeta.height || 842) * effectiveScale);
-        canvas.width = w;
-        canvas.height = h;
-        canvas.style.width = `${w}px`;
-        canvas.style.height = `${h}px`;
-        const ctx = canvas.getContext('2d');
+        const pageW = isSwapped ? rawH : rawW;
+        const pageH = isSwapped ? rawW : rawH;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        const cssW = Math.max(1, Math.round(pageW * effectiveScale));
+        const cssH = Math.max(1, Math.round(pageH * effectiveScale));
+        canvas.width = Math.max(1, Math.round(cssW * dpr));
+        canvas.height = Math.max(1, Math.round(cssH * dpr));
+        canvas.style.width = `${cssW}px`;
+        canvas.style.height = `${cssH}px`;
+        const ctx = canvas.getContext('2d', { alpha: false });
         if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(0, 0, w, h);
+          ctx.fillRect(0, 0, cssW, cssH);
         }
-        if (active) setCanvasSize({ width: w, height: h });
+        if (active) {
+          setCanvasMetrics({
+            width: cssW,
+            height: cssH,
+            pageWidthPt: pageW,
+            pageHeightPt: pageH,
+            rotation: currentPageMeta.rotation || 0,
+            scale: cssW / Math.max(1, pageW),
+          });
+        }
         return;
       }
 
       const pdfDoc = loadedPdfsRef.current.get(currentPageMeta.sourceDocKey);
       if (!pdfDoc) return;
       try {
-        const size = await renderPdfPageToCanvas(
+        const metrics = await renderPdfPageToCanvas(
           pdfDoc,
           currentPageMeta.sourcePageIndex + 1,
           canvas,
           effectiveScale,
-          currentPageMeta.rotation || 0
+          currentPageMeta.rotation || 0,
+          (task) => {
+            if (!active) {
+              try {
+                task.cancel();
+              } catch {
+                // Ignore
+              }
+            } else {
+              activeRenderTaskRef.current = task;
+            }
+          }
         );
-        if (active) setCanvasSize(size);
+        if (active) {
+          activeRenderTaskRef.current = null;
+          setCanvasMetrics(metrics);
+        }
       } catch (err) {
-        if (active) setPdfError(err instanceof Error ? err.message : 'Failed to render page.');
+        if (!active || isRenderingCancelledError(err)) return;
+        setPdfError(err instanceof Error ? err.message : 'Failed to render page.');
       }
     };
     void render();
     return () => {
       active = false;
+      if (activeRenderTaskRef.current) {
+        try {
+          activeRenderTaskRef.current.cancel();
+        } catch {
+          // Ignore
+        }
+        activeRenderTaskRef.current = null;
+      }
     };
-  }, [loadingPdf, currentPageMeta, zoom, currentPageIdx]);
+  }, [loadingPdf, currentPageMeta, zoom, currentPageIdx, containerWidth]);
 
-  // Extract real embedded text blocks whenever user activates "Edit Text" mode or switches page
+  // Extract real embedded text blocks whenever user activates "Edit Text" mode or switches/rotates page
   useEffect(() => {
     if (tool !== 'edit-text' || loadingPdf || !currentPageMeta) {
       setDetectedTextBlocks([]);
@@ -350,20 +592,21 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     }
     if (currentPageMeta.sourceDocKey === 'blank') {
       setDetectedTextBlocks([]);
-      onNotify('Blank page has no existing text yet. Use the Text tool to add text.', 'info');
+      onNotify('Blank page has no existing text yet. Use Add Text to place text.', 'info');
       return;
     }
     const pdfDoc = loadedPdfsRef.current.get(currentPageMeta.sourceDocKey);
     if (!pdfDoc) return;
     let cancelled = false;
     setScanningText(true);
+    setDetectedTextBlocks([]);
     extractPdfTextBlocks(pdfDoc, currentPageMeta.sourcePageIndex + 1, currentPageMeta.rotation || 0)
       .then((blocks) => {
         if (cancelled) return;
         setDetectedTextBlocks(blocks);
         if (blocks.length === 0) {
           onNotify(
-            'This page looks like a scanned/flat image with no selectable text. Use Text + Cover BG or run OCR.',
+            'This page appears scanned or image-based with no selectable text. Use Add Text + Cover BG or run OCR.',
             'info'
           );
         }
@@ -377,62 +620,178 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [tool, loadingPdf, currentPageMeta, currentPageIdx, onNotify]);
+  }, [tool, loadingPdf, currentPageMeta?.id, currentPageMeta?.sourceDocKey, currentPageMeta?.sourcePageIndex, currentPageMeta?.rotation, onNotify]);
 
-  const sampleBgHexAt = (nx: number, ny: number, nw: number, nh: number): string => {
+  /**
+   * Samples the true paper/background color just outside the tight text box using a
+   * multi-point median so stray rules/borders/glyphs don't corrupt the sampled color.
+   */
+  const sampleBgHexAt = useCallback((nx: number, ny: number, nw: number, nh: number): string => {
     const canvas = pdfCanvasRef.current;
     if (!canvas) return '#FFFFFF';
     const ctx = canvas.getContext('2d');
     if (!ctx) return '#FFFFFF';
     const cw = canvas.width;
     const ch = canvas.height;
-    // Sample pixels just outside the text line bounds so we match white or colored cover pages
-    const candidates = [
-      [Math.max(0, Math.floor((nx - 0.008) * cw)), Math.floor((ny + nh / 2) * ch)],
-      [Math.min(cw - 1, Math.floor((nx + nw + 0.008) * cw)), Math.floor((ny + nh / 2) * ch)],
-      [Math.floor((nx + nw / 2) * cw), Math.max(0, Math.floor((ny - 0.008) * ch))],
+    const offX = Math.max(2, Math.min(8, Math.round(cw * 0.004)));
+    const offY = Math.max(2, Math.min(6, Math.round(ch * 0.003)));
+    const leftX = Math.max(0, Math.floor(nx * cw) - offX);
+    const rightX = Math.min(cw - 1, Math.ceil((nx + nw) * cw) + offX);
+    const topY = Math.max(0, Math.floor(ny * ch) - offY);
+    const botY = Math.min(ch - 1, Math.ceil((ny + nh) * ch) + offY);
+    const midX = Math.min(cw - 1, Math.max(0, Math.floor((nx + nw / 2) * cw)));
+    const q1X = Math.min(cw - 1, Math.max(0, Math.floor((nx + nw * 0.25) * cw)));
+    const q3X = Math.min(cw - 1, Math.max(0, Math.floor((nx + nw * 0.75) * cw)));
+    const midY = Math.min(ch - 1, Math.max(0, Math.floor((ny + nh / 2) * ch)));
+
+    const coords = [
+      [leftX, midY],
+      [rightX, midY],
+      [leftX, topY],
+      [rightX, topY],
+      [leftX, botY],
+      [rightX, botY],
+      [q1X, topY],
+      [midX, topY],
+      [q3X, topY],
+      [q1X, botY],
+      [midX, botY],
+      [q3X, botY],
     ];
-    for (const [px, py] of candidates) {
+    const samples: Array<[number, number, number, number]> = [];
+    for (const [px, py] of coords) {
       try {
         const d = ctx.getImageData(px, py, 1, 1).data;
-        if (d[3] > 200) {
-          return `#${[d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
-        }
+        samples.push([d[0], d[1], d[2], d[3]]);
       } catch {
-        // Ignore security/read errors
+        // Ignore read errors
       }
     }
-    return '#FFFFFF';
-  };
+    return pickMedianColorHex(samples);
+  }, []);
 
-  const replaceDetectedTextBlock = (block: ExtractedPdfTextBlock) => {
-    const bgHex = sampleBgHexAt(block.x, block.y, block.w, block.h);
-    // Pick dark or light contrasting ink automatically based on sampled background brightness
-    const r = parseInt(bgHex.slice(1, 3), 16);
-    const g = parseInt(bgHex.slice(3, 5), 16);
-    const b = parseInt(bgHex.slice(5, 7), 16);
-    const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    const inkColor = luminance < 0.45 ? '#FFFFFF' : '#111827';
+  /**
+   * Samples the real ink color of the text glyphs inside the tight bounding box.
+   */
+  const sampleInkHexAt = useCallback(
+    (nx: number, ny: number, nw: number, nh: number, bgHex: string): string => {
+      const canvas = pdfCanvasRef.current;
+      if (!canvas) return '#111827';
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '#111827';
+      const cw = canvas.width;
+      const ch = canvas.height;
+      const sx = Math.max(0, Math.floor(nx * cw));
+      const sy = Math.max(0, Math.floor(ny * ch));
+      const sw = Math.max(1, Math.min(cw - sx, Math.ceil(nw * cw)));
+      const sh = Math.max(1, Math.min(ch - sy, Math.ceil(nh * ch)));
+      try {
+        const data = ctx.getImageData(sx, sy, sw, sh).data;
+        const step = Math.max(1, Math.floor((sw * sh) / 600));
+        const pixels: Array<[number, number, number, number]> = [];
+        for (let i = 0; i < sw * sh; i += step) {
+          const o = i * 4;
+          pixels.push([data[o], data[o + 1], data[o + 2], data[o + 3]]);
+        }
+        return pickTextInkHex(pixels, bgHex);
+      } catch {
+        return '#111827';
+      }
+    },
+    []
+  );
 
-    const id = uid('ann');
-    const newAnn: PdfAnnotation = {
-      id,
-      pageIndex: currentPageIdx,
-      type: 'text',
-      x: block.x,
-      y: block.y,
-      w: Math.max(block.w + 0.04, 0.12),
-      h: Math.max(block.h + 0.01, 0.032),
-      text: block.str,
-      fontSize: block.fontSize,
-      color: inkColor,
-      fillColor: bgHex,
+  const openExistingTextForEdit = useCallback((ann: PdfAnnotation) => {
+    const basePt = resolveAnnotationFontSizePt(ann, canvasMetrics.pageWidthPt);
+    setActiveRunStyle({
+      bold: ann.fontWeight === 'bold',
+      italic: ann.fontStyle === 'italic',
+      color: ann.color || '#111827',
+      fontSize: basePt,
+      hasSelection: false,
+    });
+    pendingEditRef.current = {
+      annId: ann.id,
+      isNew: false,
+      isReplacement: Boolean(ann.isReplacement || ann.coverRect),
+      originalText: ann.text || '',
+      snapshotBeforeEdit: stateRef.current,
     };
-    pushState((prev) => ({ ...prev, annotations: [...prev.annotations, newAnn] }));
-    setSelectedAnnId(id);
-    setEditingTextId(id);
-    setTool('select');
-  };
+    setSelectedAnnId(ann.id);
+    setEditingTextId(ann.id);
+  }, [canvasMetrics.pageWidthPt]);
+
+  const replaceDetectedTextBlock = useCallback(
+    (block: ExtractedPdfTextBlock) => {
+      if (pendingEditRef.current) {
+        commitActiveTextEdit('commit');
+      }
+
+      // If this exact block was already replaced on this page, reopen it instead of stacking duplicates!
+      const existing = stateRef.current.annotations.find(
+        (a) =>
+          a.pageIndex === currentPageIdx &&
+          a.type === 'text' &&
+          (a.sourceBlockId === block.id ||
+            (a.coverRect &&
+              Math.abs(a.coverRect.x - block.coverRect.x) < 0.005 &&
+              Math.abs(a.coverRect.y - block.coverRect.y) < 0.005))
+      );
+      if (existing) {
+        openExistingTextForEdit(existing);
+        setTool('select');
+        return;
+      }
+
+      const bgHex = sampleBgHexAt(block.coverRect.x, block.coverRect.y, block.coverRect.w, block.coverRect.h);
+      const inkColor = sampleInkHexAt(block.x, block.y, block.w, block.h, bgHex);
+
+      const snapshotBefore = stateRef.current;
+      const id = uid('ann');
+      const newAnn: PdfAnnotation = {
+        id,
+        pageIndex: currentPageIdx,
+        type: 'text',
+        // Exact tight coordinates matching original PDF glyphs — ZERO bloat into neighbors!
+        x: block.x,
+        y: block.y,
+        w: block.w,
+        h: block.h,
+        baselineY: block.baselineY,
+        coverRect: { ...block.coverRect },
+        sourceBlockId: block.id,
+        isReplacement: true,
+        originalText: block.str,
+        text: block.str,
+        fontSizePt: block.fontSizePt,
+        fontSize: block.fontSize,
+        fontFamily: block.fontFamily,
+        fontWeight: block.fontWeight,
+        fontStyle: block.fontStyle,
+        lineHeight: block.lineHeight,
+        rotation: block.rotationDeg || 0,
+        color: inkColor,
+        fillColor: bgHex,
+      };
+
+      pendingEditRef.current = {
+        annId: id,
+        isNew: true,
+        isReplacement: true,
+        originalText: block.str,
+        snapshotBeforeEdit: snapshotBefore,
+      };
+
+      dispatchHistory({
+        type: 'LIVE_PATCH',
+        updater: (prev) => ({ ...prev, annotations: [...prev.annotations, newAnn] }),
+      });
+      setSelectedAnnId(id);
+      setEditingTextId(id);
+      setTool('select');
+    },
+    [commitActiveTextEdit, currentPageIdx, openExistingTextForEdit, sampleBgHexAt, sampleInkHexAt]
+  );
 
   const getNormalizedPoint = (clientX: number, clientY: number) => {
     const rect = overlayRef.current?.getBoundingClientRect();
@@ -445,36 +804,65 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
 
   const handleOverlayPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.target !== overlayRef.current) return;
+    if (pendingEditRef.current) {
+      commitActiveTextEdit('commit');
+      return;
+    }
+
     const pt = getNormalizedPoint(e.clientX, e.clientY);
 
     if (tool === 'select' || tool === 'edit-text') {
       setSelectedAnnId(null);
-      setEditingTextId(null);
       return;
     }
 
     if (tool === 'text') {
+      const snapshotBefore = stateRef.current;
       const id = uid('ann');
+      const defaultPt = 12;
+      const boxW = Math.min(0.45, 1 - pt.x);
+      const boxH = Math.max(0.028, (defaultPt * 1.45) / Math.max(1, canvasMetrics.pageHeightPt));
       const newAnn: PdfAnnotation = {
         id,
         pageIndex: currentPageIdx,
         type: 'text',
-        x: Math.min(pt.x, 0.72),
-        y: Math.min(pt.y, 0.9),
-        w: 0.28,
-        h: 0.08,
-        text: 'Double-tap to edit',
-        fontSize: 16,
+        x: Math.min(pt.x, 0.92),
+        y: Math.min(pt.y, 0.95),
+        w: Math.max(0.16, boxW),
+        h: boxH,
+        text: '',
+        fontSizePt: defaultPt,
+        fontSize: Math.round((defaultPt / Math.max(1, canvasMetrics.pageWidthPt)) * 600),
+        fontFamily: 'helvetica',
+        fontWeight: 'normal',
+        fontStyle: 'normal',
+        lineHeight: 1.2,
         color,
+        fillColor: 'transparent',
       };
-      pushState((prev) => ({ ...prev, annotations: [...prev.annotations, newAnn] }));
+      pendingEditRef.current = {
+        annId: id,
+        isNew: true,
+        isReplacement: false,
+        originalText: '',
+        snapshotBeforeEdit: snapshotBefore,
+      };
+      dispatchHistory({
+        type: 'LIVE_PATCH',
+        updater: (prev) => ({ ...prev, annotations: [...prev.annotations, newAnn] }),
+      });
       setSelectedAnnId(id);
       setEditingTextId(id);
       setTool('select');
       return;
     }
 
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture errors on synthetic events
+    }
+
     const id = uid('ann');
     const ann: PdfAnnotation = {
       id,
@@ -482,14 +870,20 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       type: tool,
       x: pt.x,
       y: pt.y,
-      w: 0.001,
-      h: 0.001,
+      w: tool === 'underline' ? 0.001 : 0.001,
+      h: tool === 'underline' ? 0.002 : 0.001,
       color: tool === 'highlight' && color === '#1D4ED8' ? '#FACC15' : color,
-      strokeWidth: tool === 'underline' ? 3 : strokeWidth,
-      opacity: tool === 'highlight' ? 0.35 : 1,
+      strokeWidth: tool === 'underline' ? Math.max(2, strokeWidth) : strokeWidth,
+      opacity: tool === 'highlight' ? 0.34 : 1,
       points: tool === 'draw' ? [pt] : undefined,
     };
-    dragRef.current = { mode: 'draw-new', startX: pt.x, startY: pt.y, draftAnn: ann };
+    dragRef.current = {
+      mode: 'draw-new',
+      startX: pt.x,
+      startY: pt.y,
+      draftAnn: ann,
+      pointerId: e.pointerId,
+    };
     setDraftAnn(ann);
   };
 
@@ -501,14 +895,21 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     if (drag.mode === 'draw-new' && drag.draftAnn) {
       let next: PdfAnnotation;
       if (drag.draftAnn.type === 'draw') {
-        next = { ...drag.draftAnn, points: [...(drag.draftAnn.points || []), pt] };
+        const existing = drag.draftAnn.points || [];
+        const last = existing[existing.length - 1];
+        if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.0018) return;
+        next = { ...drag.draftAnn, points: [...existing, pt] };
       } else if (drag.draftAnn.type === 'arrow') {
         next = { ...drag.draftAnn, w: pt.x - drag.startX, h: pt.y - drag.startY };
+      } else if (drag.draftAnn.type === 'underline') {
+        const x = Math.min(drag.startX, pt.x);
+        const w = Math.abs(pt.x - drag.startX);
+        next = { ...drag.draftAnn, x, y: drag.startY, w, h: 0.001 };
       } else {
         const x = Math.min(drag.startX, pt.x);
         const y = Math.min(drag.startY, pt.y);
         const w = Math.abs(pt.x - drag.startX);
-        const h = drag.draftAnn.type === 'underline' ? 0.015 : Math.abs(pt.y - drag.startY);
+        const h = Math.abs(pt.y - drag.startY);
         next = { ...drag.draftAnn, x, y, w, h };
       }
       drag.draftAnn = next;
@@ -519,53 +920,84 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     if (drag.mode === 'move' && drag.annId) {
       const dx = pt.x - drag.startX;
       const dy = pt.y - drag.startY;
-      setState((prev) => ({
-        ...prev,
-        annotations: prev.annotations.map((a) =>
-          a.id === drag.annId
-            ? {
-                ...a,
-                x: Math.max(0, Math.min(0.96, (drag.origX || 0) + dx)),
-                y: Math.max(0, Math.min(0.96, (drag.origY || 0) + dy)),
-              }
-            : a
-        ),
-      }));
+      dispatchHistory({
+        type: 'LIVE_PATCH',
+        updater: (prev) => ({
+          ...prev,
+          annotations: prev.annotations.map((a) =>
+            a.id === drag.annId
+              ? {
+                  ...a,
+                  x: Math.max(0, Math.min(0.98, (drag.origX || 0) + dx)),
+                  y: Math.max(0, Math.min(0.98, (drag.origY || 0) + dy)),
+                }
+              : a
+          ),
+        }),
+      });
       return;
     }
 
     if (drag.mode === 'resize' && drag.annId) {
       const dx = pt.x - drag.startX;
       const dy = pt.y - drag.startY;
-      setState((prev) => ({
-        ...prev,
-        annotations: prev.annotations.map((a) =>
-          a.id === drag.annId
-            ? {
-                ...a,
-                w: Math.max(0.04, (drag.origW || 0.1) + dx),
-                h: Math.max(0.03, (drag.origH || 0.06) + dy),
-              }
-            : a
-        ),
-      }));
+      dispatchHistory({
+        type: 'LIVE_PATCH',
+        updater: (prev) => ({
+          ...prev,
+          annotations: prev.annotations.map((a) =>
+            a.id === drag.annId
+              ? {
+                  ...a,
+                  w: Math.max(0.02, Math.min(1 - a.x, (drag.origW || 0.1) + dx)),
+                  h: Math.max(0.014, Math.min(1 - a.y, (drag.origH || 0.03) + dy)),
+                }
+              : a
+          ),
+        }),
+      });
     }
   };
 
-  const handleOverlayPointerUp = () => {
+  const finishOverlayPointer = (cancelled = false) => {
     const drag = dragRef.current;
     if (!drag) return;
+    if (drag.pointerId !== undefined && overlayRef.current) {
+      try {
+        if (overlayRef.current.hasPointerCapture(drag.pointerId)) {
+          overlayRef.current.releasePointerCapture(drag.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
     if (drag.mode === 'draw-new' && drag.draftAnn) {
-      const d = drag.draftAnn;
-      const valid =
-        d.type === 'draw'
-          ? (d.points?.length || 0) > 1
-          : Math.abs(d.w) > 0.01 || Math.abs(d.h) > 0.01;
-      if (valid) {
-        pushState((prev) => ({ ...prev, annotations: [...prev.annotations, d] }));
-        setSelectedAnnId(d.id);
+      if (!cancelled) {
+        const d = drag.draftAnn;
+        const simplified =
+          d.type === 'draw' && d.points ? { ...d, points: simplifyPointerPoints(d.points) } : d;
+        const valid =
+          simplified.type === 'draw'
+            ? (simplified.points?.length || 0) > 1
+            : simplified.type === 'underline'
+              ? simplified.w > 0.008
+              : Math.abs(simplified.w) > 0.006 || Math.abs(simplified.h) > 0.006;
+        if (valid) {
+          pushState((prev) => ({ ...prev, annotations: [...prev.annotations, simplified] }));
+          setSelectedAnnId(simplified.id);
+        }
       }
       setDraftAnn(null);
+    } else if ((drag.mode === 'move' || drag.mode === 'resize') && drag.snapshotBeforeGesture) {
+      if (cancelled) {
+        dispatchHistory({ type: 'REPLACE_PRESENT', next: drag.snapshotBeforeGesture });
+      } else {
+        dispatchHistory({
+          type: 'FINALIZE_GESTURE',
+          snapshotBeforeGesture: drag.snapshotBeforeGesture,
+        });
+      }
     }
     dragRef.current = null;
   };
@@ -573,11 +1005,17 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   const startMoveAnn = (e: React.PointerEvent, ann: PdfAnnotation) => {
     if (tool !== 'select') return;
     e.stopPropagation();
-    setSelectedAnnId(ann.id);
     if (editingTextId === ann.id) return;
+    if (pendingEditRef.current) {
+      commitActiveTextEdit('commit');
+    }
+    setSelectedAnnId(ann.id);
     const pt = getNormalizedPoint(e.clientX, e.clientY);
-    overlayRef.current?.setPointerCapture(e.pointerId);
-    setUndoStack((u) => [...u.slice(-24), state]);
+    try {
+      overlayRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
     dragRef.current = {
       mode: 'move',
       startX: pt.x,
@@ -585,14 +1023,22 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       annId: ann.id,
       origX: ann.x,
       origY: ann.y,
+      snapshotBeforeGesture: stateRef.current,
+      pointerId: e.pointerId,
     };
   };
 
   const startResizeAnn = (e: React.PointerEvent, ann: PdfAnnotation) => {
     e.stopPropagation();
+    if (pendingEditRef.current) {
+      commitActiveTextEdit('commit');
+    }
     const pt = getNormalizedPoint(e.clientX, e.clientY);
-    overlayRef.current?.setPointerCapture(e.pointerId);
-    setUndoStack((u) => [...u.slice(-24), state]);
+    try {
+      overlayRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
     dragRef.current = {
       mode: 'resize',
       startX: pt.x,
@@ -600,33 +1046,56 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       annId: ann.id,
       origW: ann.w,
       origH: ann.h,
+      snapshotBeforeGesture: stateRef.current,
+      pointerId: e.pointerId,
     };
   };
 
-  // Pinch-to-zoom handler
-  const handleTouchMove = (e: React.TouchEvent) => {
+  // Smooth CSS-preview pinch-to-zoom — avoids thrashing PDF.js canvas during gesture
+  const handleTouchStart = (e: React.TouchEvent) => {
     if (e.touches.length === 2) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.hypot(dx, dy);
-      if (pinchDistRef.current !== null) {
-        const delta = dist / pinchDistRef.current;
-        setZoom((z) => Math.max(0.5, Math.min(2.6, Number((z * delta).toFixed(2)))));
-      }
-      pinchDistRef.current = dist;
+      pinchStateRef.current = {
+        initialDist: Math.max(10, Math.hypot(dx, dy)),
+        initialZoom: zoom,
+        currentScale: 1,
+      };
     }
   };
-  const handleTouchEnd = () => {
-    pinchDistRef.current = null;
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (e.touches.length === 2 && pinchStateRef.current) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const rawRatio = dist / pinchStateRef.current.initialDist;
+      const clampedTarget = Math.max(0.5, Math.min(2.6, pinchStateRef.current.initialZoom * rawRatio));
+      const previewScale = clampedTarget / pinchStateRef.current.initialZoom;
+      pinchStateRef.current.currentScale = previewScale;
+      setPinchPreviewScale(previewScale);
+    }
+  };
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (pinchStateRef.current && e.touches.length < 2) {
+      const finalZoom = Math.max(
+        0.5,
+        Math.min(2.6, Number((pinchStateRef.current.initialZoom * pinchStateRef.current.currentScale).toFixed(2)))
+      );
+      pinchStateRef.current = null;
+      setPinchPreviewScale(1);
+      if (Math.abs(finalZoom - zoom) >= 0.02) {
+        setZoom(finalZoom);
+      }
+    }
   };
 
   // Insert Image
   const handleInsertImage = async (file: File) => {
     try {
       const processed = await processImageFile(file, 1400, 0.85);
-      const ratio = processed.height / processed.width;
+      const ratio = processed.height / Math.max(1, processed.width);
       const w = 0.34;
-      const h = Math.min(0.45, w * ratio * (canvasSize.width / canvasSize.height));
+      const h = Math.min(0.45, w * ratio * (canvasMetrics.width / Math.max(1, canvasMetrics.height)));
       const newAnn: PdfAnnotation = {
         id: uid('ann'),
         pageIndex: currentPageIdx,
@@ -654,20 +1123,25 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     const rect = c.getBoundingClientRect();
     const ctx = c.getContext('2d');
     if (!ctx) return;
+    const scaleX = c.width / Math.max(1, rect.width);
+    const scaleY = c.height / Math.max(1, rect.height);
     sigDrawingRef.current = true;
     ctx.strokeStyle = color;
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 3 * scaleX;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(e.clientX - rect.left, e.clientY - rect.top);
+    ctx.moveTo((e.clientX - rect.left) * scaleX, (e.clientY - rect.top) * scaleY);
   };
   const sigMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!sigDrawingRef.current || !sigCanvasRef.current) return;
-    const rect = sigCanvasRef.current.getBoundingClientRect();
-    const ctx = sigCanvasRef.current.getContext('2d');
+    const c = sigCanvasRef.current;
+    const rect = c.getBoundingClientRect();
+    const ctx = c.getContext('2d');
     if (!ctx) return;
-    ctx.lineTo(e.clientX - rect.left, e.clientY - rect.top);
+    const scaleX = c.width / Math.max(1, rect.width);
+    const scaleY = c.height / Math.max(1, rect.height);
+    ctx.lineTo((e.clientX - rect.left) * scaleX, (e.clientY - rect.top) * scaleY);
     ctx.stroke();
   };
   const sigEnd = () => {
@@ -693,8 +1167,16 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     setTool('select');
   };
 
+  // Page navigation cleanly commits pending text edit first
+  const goToPage = (idx: number) => {
+    if (pendingEditRef.current) commitActiveTextEdit('commit');
+    setSelectedAnnId(null);
+    setCurrentPageIdx(Math.max(0, Math.min(state.pages.length - 1, idx)));
+  };
+
   // Page management helpers
   const insertBlankPage = () => {
+    if (pendingEditRef.current) commitActiveTextEdit('commit');
     const blank: PdfPageMeta = {
       id: uid('pg'),
       sourceDocKey: 'blank',
@@ -716,6 +1198,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   };
 
   const duplicatePage = (idx: number) => {
+    if (pendingEditRef.current) commitActiveTextEdit('commit');
     pushState((prev) => {
       const target = prev.pages[idx];
       if (!target) return prev;
@@ -737,6 +1220,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       onNotify('A PDF must keep at least one page.', 'info');
       return;
     }
+    if (pendingEditRef.current) commitActiveTextEdit('commit');
     pushState((prev) => {
       const nextPages = prev.pages.filter((_, i) => i !== idx);
       const nextAnns = prev.annotations
@@ -751,6 +1235,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   const reorderPage = (fromIdx: number, toIdx: number) => {
     if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0) return;
     if (fromIdx >= state.pages.length || toIdx >= state.pages.length) return;
+    if (pendingEditRef.current) commitActiveTextEdit('commit');
     const origOrder = state.pages.map((_, i) => i);
     const [movedOrig] = origOrder.splice(fromIdx, 1);
     origOrder.splice(toIdx, 0, movedOrig);
@@ -776,17 +1261,25 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     reorderPage(idx, dest);
   };
 
-  // Lazily generate small page thumbnails when the slide-out drawer is opened
+  // Lazily generate page thumbnails without infinite re-trigger loops
   useEffect(() => {
     if (!drawerOpen || loadingPdf) return;
     let cancelled = false;
 
     (async () => {
-      for (const page of state.pages) {
+      for (const page of stateRef.current.pages) {
         if (cancelled) return;
-        if (page.sourceDocKey === 'blank' || pageThumbs[page.id]) continue;
+        const cacheKey = `${page.id}_${page.rotation || 0}`;
+        if (
+          page.sourceDocKey === 'blank' ||
+          pageThumbsRef.current[cacheKey] ||
+          thumbsInFlightRef.current.has(cacheKey)
+        ) {
+          continue;
+        }
         const pdfDoc = loadedPdfsRef.current.get(page.sourceDocKey);
         if (!pdfDoc) continue;
+        thumbsInFlightRef.current.add(cacheKey);
         try {
           const pdfPage = await pdfDoc.getPage(page.sourcePageIndex + 1);
           const baseRot = pdfPage.rotate || 0;
@@ -804,11 +1297,13 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             await pdfPage.render({ canvasContext: ctx, viewport: vp, canvas }).promise;
             const url = canvas.toDataURL('image/jpeg', 0.68);
             if (!cancelled) {
-              setPageThumbs((prev) => ({ ...prev, [page.id]: url }));
+              setPageThumbs((prev) => ({ ...prev, [cacheKey]: url }));
             }
           }
         } catch {
           // skip failed thumbnail gracefully
+        } finally {
+          thumbsInFlightRef.current.delete(cacheKey);
         }
       }
     })();
@@ -816,7 +1311,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [drawerOpen, loadingPdf, state.pages, pageThumbs]);
+  }, [drawerOpen, loadingPdf, state.pages]);
 
   const handleApplyCover = async (cover: CoverPageData) => {
     try {
@@ -835,7 +1330,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         width,
         height,
       };
-      setPageThumbs((prev) => ({ ...prev, [newCoverId]: thumbnailDataUrl }));
+      setPageThumbs((prev) => ({ ...prev, [`${newCoverId}_0`]: thumbnailDataUrl }));
 
       pushState((prev) => {
         const replacingExisting = prev.pages[0]?.id.startsWith('cover_');
@@ -893,7 +1388,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       id: p.id,
       label: isCover ? 'Cover Page' : `Page ${idx + 1}`,
       badge: isCover ? 'Front' : p.sourceDocKey === 'blank' ? 'Blank' : undefined,
-      thumbnailUrl: pageThumbs[p.id],
+      thumbnailUrl: pageThumbs[`${p.id}_${p.rotation || 0}`],
       snippetText: isCover ? state.coverPage?.title : p.sourceDocKey === 'blank' ? 'Blank page' : undefined,
       isCover,
     };
@@ -950,18 +1445,19 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   };
 
   const handleExportPdf = async (compress: boolean, extractOnly = false) => {
+    if (pendingEditRef.current) commitActiveTextEdit('commit');
     setExporting(true);
     try {
       await autosave.saveNow();
       let selectedPageIndices: number[] | undefined;
       if (extractOnly) {
-        selectedPageIndices = parsePageSelection(extractRange, state.pages.length);
+        selectedPageIndices = parsePageSelection(extractRange, stateRef.current.pages.length);
         if (selectedPageIndices.length === 0) {
           onNotify('Enter valid page numbers (for example: 1, 3-5).', 'error');
           return;
         }
       }
-      const bytes = await exportEditedPdf(doc.originalBlobKey, state, {
+      const bytes = await exportEditedPdf(doc.originalBlobKey, stateRef.current, {
         compress,
         selectedPageIndices,
       });
@@ -987,9 +1483,40 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     downloadBlob(orig, doc.originalFileName || `${doc.title}-original.pdf`);
   };
 
+  const handleExportCurrentPagePng = async () => {
+    if (pendingEditRef.current) commitActiveTextEdit('commit');
+    setExporting(true);
+    let tempPdf: LoadedPdfDoc | null = null;
+    try {
+      await autosave.saveNow();
+      const bytes = await exportEditedPdf(doc.originalBlobKey, stateRef.current, {
+        selectedPageIndices: [currentPageIdx],
+      });
+      const pdfBlob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+      tempPdf = await openPdfFromBlob(pdfBlob);
+      const canvas = document.createElement('canvas');
+      await renderPdfPageToCanvas(tempPdf, 1, canvas, 2, 0);
+      const pngBlob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Failed to encode page image.'))),
+          'image/png'
+        );
+      });
+      downloadBlob(pngBlob, `${sanitizeFileName(doc.title)}-page-${currentPageIdx + 1}.png`);
+      setExportModalOpen(false);
+      onNotify(`Page ${currentPageIdx + 1} exported as PNG.`, 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Image export failed.', 'error');
+    } finally {
+      if (tempPdf) await closePdfDoc(tempPdf);
+      setExporting(false);
+    }
+  };
+
   const handleSaveCheckpoint = async () => {
+    if (pendingEditRef.current) commitActiveTextEdit('commit');
     await autosave.saveNow();
-    await saveVersionSnapshot(doc.id, state, `Checkpoint · ${state.pages.length} pages`);
+    await saveVersionSnapshot(doc.id, stateRef.current, `Checkpoint · ${stateRef.current.pages.length} pages`);
     onNotify('Version checkpoint saved locally.', 'success');
   };
 
@@ -1020,8 +1547,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           ...updates,
         },
       };
-      stateRef.current = nextState;
-      setState(nextState);
+      dispatchHistory({ type: 'REPLACE_PRESENT', next: nextState });
       const updated: DocumentRecord = {
         ...doc,
         state: { ...nextState, zoom, currentPage: currentPageIdx },
@@ -1044,8 +1570,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         ...cur,
         ocrTextByPage: nextMap,
       };
-      stateRef.current = nextState;
-      setState(nextState);
+      dispatchHistory({ type: 'REPLACE_PRESENT', next: nextState });
       const updated: DocumentRecord = {
         ...doc,
         state: { ...nextState, zoom, currentPage: currentPageIdx },
@@ -1065,6 +1590,10 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   const pageAnnotations = state.annotations.filter((a) => a.pageIndex === currentPageIdx);
   const selectedAnn = pageAnnotations.find((a) => a.id === selectedAnnId) || null;
   const visibleAnnotations = draftAnn ? [...pageAnnotations, draftAnn] : pageAnnotations;
+
+  // Map a reference strokeWidth (defined relative to 600px width) to exact rendered CSS pixels
+  const cssStroke = (sw?: number) =>
+    Math.max(1, ((sw ?? 3) / 600) * Math.max(1, canvasMetrics.width));
 
   return (
     <div className="studio-shell flex flex-col bg-[#ECEEF2] text-[#111827] dark:bg-[#0B0E13] dark:text-[#F1F5F9]">
@@ -1097,6 +1626,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           <button
             type="button"
             onClick={async () => {
+              if (pendingEditRef.current) commitActiveTextEdit('commit');
               await autosave.saveNow();
               onBack();
             }}
@@ -1141,7 +1671,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           <button
             type="button"
             onClick={handleUndo}
-            disabled={undoStack.length === 0}
+            disabled={!canUndo && !editingTextId}
             aria-label="Undo"
             className="flex h-10 w-10 items-center justify-center rounded-lg hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800"
           >
@@ -1150,7 +1680,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           <button
             type="button"
             onClick={handleRedo}
-            disabled={redoStack.length === 0}
+            disabled={!canRedo}
             aria-label="Redo"
             className="flex h-10 w-10 items-center justify-center rounded-lg hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800"
           >
@@ -1158,36 +1688,45 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => void handleSaveCheckpoint()}
-            aria-label="Save version checkpoint"
-            title="Save checkpoint"
-            className="hidden h-10 w-10 items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 sm:flex"
-          >
-            <History className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
             onClick={() => {
+              if (pendingEditRef.current) commitActiveTextEdit('commit');
               setExtractRange(`1-${state.pages.length}`);
               setExportModalOpen(true);
             }}
             className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
           >
             <Download className="h-4 w-4" />
-            <span className="hidden sm:inline">Export PDF</span>
+            <span>Export</span>
           </button>
         </div>
       </header>
 
-      {/* Honest Annotation vs Original Text Notice */}
+      {/* Quota recovery banner */}
+      {autosave.quotaExceeded && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+          <span className="min-w-0 truncate">
+            Storage full — edits are kept safely in memory. Export PDF now to avoid losing work.
+          </span>
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={() => void handleExportPdf(false, false)}
+            className="shrink-0 rounded bg-amber-700 px-2.5 py-1 font-medium text-white hover:bg-amber-800 disabled:opacity-50"
+          >
+            Export PDF
+          </button>
+        </div>
+      )}
+
+      {/* Info Notice Bar */}
       {showInfoBar && (
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
           <span className="truncate">
             {tool === 'edit-text'
               ? scanningText
                 ? 'Scanning PDF page for editable text...'
-                : `Edit Text mode: tap any outlined line (${detectedTextBlocks.length} found) to edit it in place with matching background cover.`
-              : 'Tip: Tap "Edit Text" in the bottom bar to replace existing text inside this PDF, or use Text + Cover BG on scanned images.'}
+                : `Edit Text: tap any outlined line (${detectedTextBlocks.length} found) to edit in place.`
+              : 'Tip: Use "Edit Text" to replace existing lines accurately, or "Add Text" anywhere on the page.'}
           </span>
           <button
             type="button"
@@ -1201,11 +1740,34 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
 
       {/* Selected Element Quick Inspector */}
       {selectedAnn && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-blue-50/70 px-3 py-1.5 text-xs dark:border-slate-800 dark:bg-blue-950/30">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-blue-50/70 px-3 py-1.5 text-xs dark:border-slate-800 dark:bg-blue-950/30">
           <span className="font-medium text-blue-900 dark:text-blue-200 capitalize">
-            Selected: {selectedAnn.type}
+            Selected: {selectedAnn.isReplacement ? 'Edited Text' : selectedAnn.type}
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {editingTextId === selectedAnn.id && (
+              <>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => commitActiveTextEdit('cancel')}
+                  className="flex h-8 items-center gap-1 rounded border border-slate-300 bg-white px-2 font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Cancel</span>
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => commitActiveTextEdit('commit')}
+                  className="flex h-8 items-center gap-1 rounded bg-emerald-600 px-2 font-medium text-white hover:bg-emerald-700"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Done</span>
+                </button>
+              </>
+            )}
+
             {(selectedAnn.type === 'image' || selectedAnn.type === 'signature') && (
               <>
                 <button
@@ -1240,62 +1802,217 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                 </button>
               </>
             )}
+
             {selectedAnn.type === 'text' && (
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() =>
+              <div className="flex flex-wrap items-center gap-1">
+                <select
+                  aria-label="Font family"
+                  value={selectedAnn.fontFamily || 'helvetica'}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onChange={(e) => {
+                    const nextFamily = e.target.value as 'helvetica' | 'times' | 'courier';
                     pushState((prev) => ({
                       ...prev,
                       annotations: prev.annotations.map((a) =>
-                        a.id === selectedAnn.id
-                          ? { ...a, fontSize: Math.max(10, (a.fontSize || 16) - 2) }
-                          : a
+                        a.id === selectedAnn.id ? { ...a, fontFamily: nextFamily } : a
                       ),
-                    }))
-                  }
-                  className="flex h-8 w-8 items-center justify-center rounded border border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800"
-                  aria-label="Decrease font size"
+                    }));
+                  }}
+                  className="h-8 rounded border border-slate-300 bg-white px-1.5 text-xs dark:border-slate-600 dark:bg-slate-800"
                 >
-                  <Minus className="h-3.5 w-3.5" />
-                </button>
-                <span className="w-7 text-center tabular-nums">{selectedAnn.fontSize || 16}</span>
+                  <option value="helvetica">Sans</option>
+                  <option value="times">Serif</option>
+                  <option value="courier">Mono</option>
+                </select>
                 <button
                   type="button"
-                  onClick={() =>
-                    pushState((prev) => ({
-                      ...prev,
-                      annotations: prev.annotations.map((a) =>
-                        a.id === selectedAnn.id
-                          ? { ...a, fontSize: Math.min(48, (a.fontSize || 16) + 2) }
-                          : a
-                      ),
-                    }))
-                  }
-                  className="flex h-8 w-8 items-center justify-center rounded border border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800"
-                  aria-label="Increase font size"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
+                  onMouseDown={(e) => e.preventDefault()}
+                  onPointerDown={(e) => {
+                    if (e.pointerType === 'touch') e.preventDefault();
+                  }}
+                  onClick={() => {
+                    if (editingTextId === selectedAnn.id && runEditorRef.current) {
+                      runEditorRef.current.applyFormat({ bold: !activeRunStyle.bold });
+                      return;
+                    }
                     pushState((prev) => ({
                       ...prev,
                       annotations: prev.annotations.map((a) =>
                         a.id === selectedAnn.id
                           ? {
                               ...a,
-                              fillColor:
-                                a.fillColor && a.fillColor !== 'transparent'
-                                  ? 'transparent'
-                                  : sampleBgHexAt(a.x, a.y, a.w, a.h),
+                              fontWeight: a.fontWeight === 'bold' ? 'normal' : 'bold',
+                              runs: a.runs?.map((r) => ({ ...r, bold: a.fontWeight !== 'bold' })),
                             }
                           : a
                       ),
+                    }));
+                  }}
+                  aria-label="Toggle bold"
+                  className={`flex h-9 w-9 items-center justify-center rounded border ${
+                    (editingTextId === selectedAnn.id ? activeRunStyle.bold : selectedAnn.fontWeight === 'bold')
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  <Bold className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onPointerDown={(e) => {
+                    if (e.pointerType === 'touch') e.preventDefault();
+                  }}
+                  onClick={() => {
+                    if (editingTextId === selectedAnn.id && runEditorRef.current) {
+                      runEditorRef.current.applyFormat({ italic: !activeRunStyle.italic });
+                      return;
+                    }
+                    pushState((prev) => ({
+                      ...prev,
+                      annotations: prev.annotations.map((a) =>
+                        a.id === selectedAnn.id
+                          ? {
+                              ...a,
+                              fontStyle: a.fontStyle === 'italic' ? 'normal' : 'italic',
+                              runs: a.runs?.map((r) => ({ ...r, italic: a.fontStyle !== 'italic' })),
+                            }
+                          : a
+                      ),
+                    }));
+                  }}
+                  aria-label="Toggle italic"
+                  className={`flex h-9 w-9 items-center justify-center rounded border ${
+                    (editingTextId === selectedAnn.id ? activeRunStyle.italic : selectedAnn.fontStyle === 'italic')
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  <Italic className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onPointerDown={(e) => {
+                    if (e.pointerType === 'touch') e.preventDefault();
+                  }}
+                  onClick={() => {
+                    if (editingTextId === selectedAnn.id && runEditorRef.current) {
+                      const nextPt = Math.max(5, Number((activeRunStyle.fontSize - 1).toFixed(1)));
+                      runEditorRef.current.applyFormat({ fontSize: nextPt });
+                      return;
+                    }
+                    pushState((prev) => ({
+                      ...prev,
+                      annotations: prev.annotations.map((a) => {
+                        if (a.id !== selectedAnn.id) return a;
+                        const curPt = resolveAnnotationFontSizePt(a, canvasMetrics.pageWidthPt);
+                        const nextPt = Math.max(5, Number((curPt - 1).toFixed(1)));
+                        return {
+                          ...a,
+                          fontSizePt: nextPt,
+                          fontSize: Math.round((nextPt / canvasMetrics.pageWidthPt) * 600),
+                          runs: a.runs?.map((r) => ({ ...r, fontSize: nextPt })),
+                        };
+                      }),
+                    }));
+                  }}
+                  className="flex h-9 w-9 items-center justify-center rounded border border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800"
+                  aria-label="Decrease font size"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+                <span className="min-w-[34px] text-center tabular-nums">
+                  {Math.round(
+                    editingTextId === selectedAnn.id
+                      ? activeRunStyle.fontSize
+                      : resolveAnnotationFontSizePt(selectedAnn, canvasMetrics.pageWidthPt)
+                  )}
+                  pt
+                </span>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onPointerDown={(e) => {
+                    if (e.pointerType === 'touch') e.preventDefault();
+                  }}
+                  onClick={() => {
+                    if (editingTextId === selectedAnn.id && runEditorRef.current) {
+                      const nextPt = Math.min(72, Number((activeRunStyle.fontSize + 1).toFixed(1)));
+                      runEditorRef.current.applyFormat({ fontSize: nextPt });
+                      return;
+                    }
+                    pushState((prev) => ({
+                      ...prev,
+                      annotations: prev.annotations.map((a) => {
+                        if (a.id !== selectedAnn.id) return a;
+                        const curPt = resolveAnnotationFontSizePt(a, canvasMetrics.pageWidthPt);
+                        const nextPt = Math.min(72, Number((curPt + 1).toFixed(1)));
+                        return {
+                          ...a,
+                          fontSizePt: nextPt,
+                          fontSize: Math.round((nextPt / canvasMetrics.pageWidthPt) * 600),
+                          runs: a.runs?.map((r) => ({ ...r, fontSize: nextPt })),
+                        };
+                      }),
+                    }));
+                  }}
+                  className="flex h-9 w-9 items-center justify-center rounded border border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800"
+                  aria-label="Increase font size"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+                <input
+                  type="color"
+                  aria-label="Text color"
+                  value={editingTextId === selectedAnn.id ? activeRunStyle.color : selectedAnn.color || '#111827'}
+                  onPointerDown={() => {
+                    if (editingTextId === selectedAnn.id) {
+                      runEditorRef.current?.restoreSelection();
+                    }
+                  }}
+                  onChange={(e) => {
+                    const nextColor = e.target.value;
+                    if (editingTextId === selectedAnn.id && runEditorRef.current) {
+                      runEditorRef.current.applyFormat({ color: nextColor });
+                      return;
+                    }
+                    pushState((prev) => ({
+                      ...prev,
+                      annotations: prev.annotations.map((a) =>
+                        a.id === selectedAnn.id
+                          ? {
+                              ...a,
+                              color: nextColor,
+                              runs: a.runs?.map((r) => ({ ...r, color: nextColor })),
+                            }
+                          : a
+                      ),
+                    }));
+                  }}
+                  className="h-9 w-9 cursor-pointer rounded border border-slate-300 bg-white p-0.5 dark:border-slate-600 dark:bg-slate-800"
+                />
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() =>
+                    pushState((prev) => ({
+                      ...prev,
+                      annotations: prev.annotations.map((a) => {
+                        if (a.id !== selectedAnn.id) return a;
+                        const turningOff = Boolean(a.fillColor && a.fillColor !== 'transparent');
+                        const mask = a.coverRect ?? { x: a.x, y: a.y, w: a.w, h: a.h };
+                        return {
+                          ...a,
+                          fillColor: turningOff
+                            ? 'transparent'
+                            : sampleBgHexAt(mask.x, mask.y, mask.w, mask.h),
+                          coverRect: turningOff ? a.coverRect : mask,
+                        };
+                      }),
                     }))
                   }
-                  className={`ml-1 flex h-8 items-center rounded border px-2 text-xs font-medium ${
+                  className={`ml-0.5 flex h-8 items-center rounded border px-2 text-xs font-medium ${
                     selectedAnn.fillColor && selectedAnn.fillColor !== 'transparent'
                       ? 'border-blue-600 bg-blue-600 text-white'
                       : 'border-slate-300 bg-white text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200'
@@ -1303,11 +2020,24 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                 >
                   Cover BG
                 </button>
+                {editingTextId !== selectedAnn.id && (
+                  <button
+                    type="button"
+                    onClick={() => openExistingTextForEdit(selectedAnn)}
+                    className="flex h-8 items-center rounded border border-blue-300 bg-white px-2 text-xs font-medium text-blue-700 dark:border-blue-700 dark:bg-slate-800 dark:text-blue-300"
+                  >
+                    Edit
+                  </button>
+                )}
               </div>
             )}
+
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
+                pendingEditRef.current = null;
+                setEditingTextId(null);
                 pushState((prev) => ({
                   ...prev,
                   annotations: prev.annotations.filter((a) => a.id !== selectedAnn.id),
@@ -1323,11 +2053,14 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         </div>
       )}
 
-      {/* Main Canvas Viewport */}
+      {/* Main Canvas Viewport — seamless touch & mouse scroll in both directions */}
       <div
-        className="relative min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-3 md:p-6"
+        ref={scrollViewportRef}
+        className="scroll-touch-both relative min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-3 pb-8 md:p-6"
+        onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
       >
         {loadingPdf ? (
           <div className="flex h-full items-center justify-center text-sm text-slate-500">
@@ -1339,10 +2072,15 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             <p className="mt-1">{pdfError}</p>
           </div>
         ) : (
-          <div className="mx-auto flex w-fit flex-col items-center gap-3">
+          <div className="mx-auto flex w-fit min-w-full flex-col items-center gap-3">
             <div
-              className="relative bg-white shadow-lg ring-1 ring-slate-300/70 dark:ring-slate-700"
-              style={{ width: canvasSize.width, height: canvasSize.height }}
+              className="relative shrink-0 origin-top bg-white shadow-lg ring-1 ring-slate-300/70 dark:ring-slate-700"
+              style={{
+                width: canvasMetrics.width,
+                height: canvasMetrics.height,
+                transform: pinchPreviewScale !== 1 ? `scale(${pinchPreviewScale})` : undefined,
+                transition: pinchPreviewScale !== 1 ? 'none' : undefined,
+              }}
             >
               <canvas ref={pdfCanvasRef} className="block" />
 
@@ -1364,45 +2102,57 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                 ref={overlayRef}
                 onPointerDown={handleOverlayPointerDown}
                 onPointerMove={handleOverlayPointerMove}
-                onPointerUp={handleOverlayPointerUp}
+                onPointerUp={() => finishOverlayPointer(false)}
+                onPointerCancel={() => finishOverlayPointer(true)}
                 className={`absolute inset-0 ${
-                  tool === 'select' || tool === 'edit-text' ? 'cursor-default touch-auto' : 'cursor-crosshair touch-none'
+                  tool === 'select' || tool === 'edit-text'
+                    ? 'cursor-default touch-pan-x touch-pan-y'
+                    : 'cursor-crosshair touch-none'
                 }`}
               >
-                {/* Clickable real embedded PDF text lines when Edit Text mode is active */}
-                {tool === 'edit-text' &&
-                  detectedTextBlocks.map((block) => (
-                    <button
-                      key={block.id}
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        replaceDetectedTextBlock(block);
-                      }}
-                      title={`Edit "${block.str}"`}
+                {/* LAYER 1: Exact, tight, neighbor-clipped coverRect masks for replaced PDF text.
+                    Decoupled from the editable text box so resizing/editing text NEVER hides neighbors! */}
+                {pageAnnotations.map((ann) => {
+                  if (ann.type !== 'text' || !ann.coverRect || !ann.fillColor || ann.fillColor === 'transparent') {
+                    return null;
+                  }
+                  return (
+                    <div
+                      key={`mask_${ann.id}`}
+                      aria-hidden="true"
                       style={{
-                        left: `${block.x * 100}%`,
-                        top: `${block.y * 100}%`,
-                        width: `${block.w * 100}%`,
-                        height: `${block.h * 100}%`,
+                        left: `${ann.coverRect.x * 100}%`,
+                        top: `${ann.coverRect.y * 100}%`,
+                        width: `${ann.coverRect.w * 100}%`,
+                        height: `${ann.coverRect.h * 100}%`,
+                        backgroundColor: ann.fillColor,
                       }}
-                      className="absolute rounded-[2px] border border-dashed border-blue-500/80 bg-blue-500/10 transition-colors hover:border-blue-700 hover:bg-blue-500/20"
+                      className="pointer-events-none absolute"
                     />
-                  ))}
+                  );
+                })}
 
-                {/* SVG layer for freehand, arrow, rect, ellipse, highlight, underline */}
-                <svg className="pointer-events-none absolute inset-0 h-full w-full" viewBox="0 0 1000 1000" preserveAspectRatio="none">
+                {/* LAYER 2: Proportional SVG layer for highlight, underline, draw, rect, ellipse, arrow */}
+                <svg
+                  className="pointer-events-none absolute inset-0 h-full w-full"
+                  viewBox={`0 0 ${Math.max(1, canvasMetrics.width)} ${Math.max(1, canvasMetrics.height)}`}
+                >
                   {visibleAnnotations.map((ann) => {
+                    const cw = canvasMetrics.width;
+                    const ch = canvasMetrics.height;
+                    const sw = cssStroke(ann.strokeWidth);
+
                     if (ann.type === 'highlight') {
                       return (
                         <rect
                           key={ann.id}
-                          x={ann.x * 1000}
-                          y={ann.y * 1000}
-                          width={Math.max(4, ann.w * 1000)}
-                          height={Math.max(6, ann.h * 1000)}
+                          x={ann.x * cw}
+                          y={ann.y * ch}
+                          width={Math.max(2, ann.w * cw)}
+                          height={Math.max(2, ann.h * ch)}
                           fill={ann.color || '#FACC15'}
-                          opacity={ann.opacity ?? 0.35}
+                          opacity={ann.opacity ?? 0.34}
+                          style={{ mixBlendMode: 'multiply' }}
                         />
                       );
                     }
@@ -1410,12 +2160,13 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                       return (
                         <line
                           key={ann.id}
-                          x1={ann.x * 1000}
-                          y1={(ann.y + ann.h) * 1000}
-                          x2={(ann.x + ann.w) * 1000}
-                          y2={(ann.y + ann.h) * 1000}
+                          x1={ann.x * cw}
+                          y1={(ann.y + ann.h) * ch}
+                          x2={(ann.x + ann.w) * cw}
+                          y2={(ann.y + ann.h) * ch}
                           stroke={ann.color || '#DC2626'}
-                          strokeWidth={(ann.strokeWidth || 3) * 1.4}
+                          strokeWidth={Math.max(1.5, sw)}
+                          strokeLinecap="round"
                         />
                       );
                     }
@@ -1423,13 +2174,13 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                       return (
                         <rect
                           key={ann.id}
-                          x={ann.x * 1000}
-                          y={ann.y * 1000}
-                          width={ann.w * 1000}
-                          height={ann.h * 1000}
+                          x={ann.x * cw}
+                          y={ann.y * ch}
+                          width={Math.max(1, ann.w * cw)}
+                          height={Math.max(1, ann.h * ch)}
                           fill="transparent"
                           stroke={ann.color || '#1D4ED8'}
-                          strokeWidth={(ann.strokeWidth || 3) * 1.2}
+                          strokeWidth={sw}
                         />
                       );
                     }
@@ -1437,25 +2188,31 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                       return (
                         <ellipse
                           key={ann.id}
-                          cx={(ann.x + ann.w / 2) * 1000}
-                          cy={(ann.y + ann.h / 2) * 1000}
-                          rx={Math.abs(ann.w / 2) * 1000}
-                          ry={Math.abs(ann.h / 2) * 1000}
+                          cx={(ann.x + ann.w / 2) * cw}
+                          cy={(ann.y + ann.h / 2) * ch}
+                          rx={Math.abs(ann.w / 2) * cw}
+                          ry={Math.abs(ann.h / 2) * ch}
                           fill="transparent"
                           stroke={ann.color || '#1D4ED8'}
-                          strokeWidth={(ann.strokeWidth || 3) * 1.2}
+                          strokeWidth={sw}
                         />
                       );
                     }
                     if (ann.type === 'arrow') {
-                      const sx = ann.x * 1000;
-                      const sy = ann.y * 1000;
-                      const ex = (ann.x + ann.w) * 1000;
-                      const ey = (ann.y + ann.h) * 1000;
+                      const sx = ann.x * cw;
+                      const sy = ann.y * ch;
+                      const ex = (ann.x + ann.w) * cw;
+                      const ey = (ann.y + ann.h) * ch;
                       const ang = Math.atan2(ey - sy, ex - sx);
-                      const head = 22;
+                      const head = Math.max(8, sw * 4.2);
                       return (
-                        <g key={ann.id} stroke={ann.color || '#DC2626'} strokeWidth={(ann.strokeWidth || 3) * 1.2}>
+                        <g
+                          key={ann.id}
+                          stroke={ann.color || '#DC2626'}
+                          strokeWidth={sw}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
                           <line x1={sx} y1={sy} x2={ex} y2={ey} />
                           <line
                             x1={ex}
@@ -1473,16 +2230,14 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                       );
                     }
                     if (ann.type === 'draw' && ann.points && ann.points.length > 1) {
-                      const d = ann.points
-                        .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x * 1000} ${p.y * 1000}`)
-                        .join(' ');
+                      const d = buildSmoothSvgPath(ann.points, cw, ch);
                       return (
                         <path
                           key={ann.id}
                           d={d}
                           fill="none"
                           stroke={ann.color || '#1D4ED8'}
-                          strokeWidth={(ann.strokeWidth || 3) * 1.2}
+                          strokeWidth={sw}
                           strokeLinecap="round"
                           strokeLinejoin="round"
                         />
@@ -1492,71 +2247,153 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                   })}
                 </svg>
 
-                {/* Interactive HTML hitboxes for text, image, signature, and selecting shapes */}
+                {/* LAYER 3: Interactive HTML hitboxes for text, image, signature, and selecting shapes */}
                 {pageAnnotations.map((ann) => {
                   const selected = selectedAnnId === ann.id;
+                  const isEditing = editingTextId === ann.id;
+
+                  // Arrow hitbox covers the bounding box between start and end points
+                  const isArrow = ann.type === 'arrow';
+                  const isUnderline = ann.type === 'underline';
+                  const hitLeft = isArrow ? Math.min(ann.x, ann.x + ann.w) : ann.x;
+                  const hitTop = isArrow
+                    ? Math.min(ann.y, ann.y + ann.h)
+                    : isUnderline
+                      ? Math.max(0, ann.y + ann.h - 0.01)
+                      : ann.y;
+                  const hitWidth = Math.max(ann.type === 'text' ? 0.015 : 0.025, Math.abs(ann.w));
+                  const hitHeight = isUnderline
+                    ? 0.02
+                    : Math.max(ann.type === 'text' ? 0.01 : 0.02, Math.abs(ann.h));
+
+                  const fontSizePx =
+                    ann.type === 'text'
+                      ? visualFontSizeToCssPx(ann, canvasMetrics.width, canvasMetrics.pageWidthPt)
+                      : 12;
+
                   const boxStyle: React.CSSProperties = {
-                    left: `${Math.min(ann.x, ann.x + (ann.type === 'arrow' ? ann.w : 0)) * 100}%`,
-                    top: `${Math.min(ann.y, ann.y + (ann.type === 'arrow' ? ann.h : 0)) * 100}%`,
-                    width: `${Math.max(4, Math.abs(ann.w) * 100)}%`,
-                    height: `${Math.max(3, Math.abs(ann.h) * 100)}%`,
+                    left: `${hitLeft * 100}%`,
+                    top: `${hitTop * 100}%`,
+                    width: `${hitWidth * 100}%`,
+                    height: isEditing && ann.type === 'text' ? 'auto' : `${hitHeight * 100}%`,
+                    minHeight: isEditing && ann.type === 'text' ? `${hitHeight * 100}%` : undefined,
+                    minWidth: isEditing && ann.type === 'text' ? `${Math.max(hitWidth * 100, 14)}%` : undefined,
                     transform: ann.rotation ? `rotate(${ann.rotation}deg)` : undefined,
+                    transformOrigin: 'top left',
+                    zIndex: isEditing ? 30 : selected ? 20 : ann.type === 'text' ? 10 : 5,
                   };
+
+                  // Only use background color on the text box itself if it has NO separate coverRect
+                  const inlineBg =
+                    !ann.coverRect && ann.fillColor && ann.fillColor !== 'transparent'
+                      ? ann.fillColor
+                      : 'transparent';
 
                   return (
                     <div
                       key={ann.id}
                       style={boxStyle}
                       onPointerDown={(e) => startMoveAnn(e, ann)}
-                      onDoubleClick={() => {
-                        if (ann.type === 'text') setEditingTextId(ann.id);
+                      onDoubleClick={(e) => {
+                        if (ann.type === 'text') {
+                          e.stopPropagation();
+                          openExistingTextForEdit(ann);
+                        }
                       }}
-                      className={`absolute ${tool === 'select' ? (selected ? 'cursor-move touch-none' : 'cursor-pointer touch-auto') : 'pointer-events-none'} ${
-                        selected ? 'outline-2 outline-blue-600 outline-offset-1' : ''
-                      }`}
+                      className={`absolute ${
+                        tool === 'select'
+                          ? isEditing
+                            ? 'cursor-text'
+                            : selected
+                              ? 'cursor-move touch-none'
+                              : 'cursor-pointer touch-pan-x touch-pan-y'
+                          : 'pointer-events-none'
+                      } ${selected && !isEditing ? 'outline-1 outline-blue-600 outline-offset-1' : ''}`}
                     >
                       {ann.type === 'text' &&
-                        (editingTextId === ann.id ? (
-                          <textarea
-                            autoFocus
-                            value={ann.text || ''}
-                            onChange={(e) =>
-                              setState((prev) => ({
-                                ...prev,
-                                annotations: prev.annotations.map((a) =>
-                                  a.id === ann.id ? { ...a, text: e.target.value } : a
-                                ),
-                              }))
-                            }
-                            onFocus={(e) => {
-                              e.currentTarget.scrollIntoView({ block: 'center', behavior: 'smooth' });
-                            }}
-                            onBlur={() => setEditingTextId(null)}
-                            style={{
-                              fontSize: `${Math.max(14, ((ann.fontSize || 16) / 600) * canvasSize.width)}px`,
-                              color: ann.color || '#111827',
-                              backgroundColor:
-                                ann.fillColor && ann.fillColor !== 'transparent'
-                                  ? ann.fillColor
-                                  : 'rgba(255,255,255,0.96)',
-                            }}
-                            className="h-full w-full resize-none rounded border border-blue-500 p-0.5 leading-tight shadow-sm outline-none"
-                          />
-                        ) : (
-                          <div
-                            style={{
-                              fontSize: `${((ann.fontSize || 16) / 600) * canvasSize.width}px`,
-                              color: ann.color || '#111827',
-                              backgroundColor:
-                                ann.fillColor && ann.fillColor !== 'transparent'
-                                  ? ann.fillColor
-                                  : 'transparent',
-                            }}
-                            className="h-full w-full whitespace-pre-wrap rounded-[2px] px-0.5 leading-tight"
-                          >
-                            {ann.text}
-                          </div>
-                        ))}
+                        (() => {
+                          const basePt = resolveAnnotationFontSizePt(ann, canvasMetrics.pageWidthPt);
+                          const ptToCssPx = fontSizePx / Math.max(1, basePt);
+                          const baseStyle = {
+                            bold: ann.fontWeight === 'bold',
+                            italic: ann.fontStyle === 'italic',
+                            color: ann.color || '#111827',
+                            fontSize: basePt,
+                          };
+                          return isEditing ? (
+                            <div
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onFocus={(e) => {
+                                e.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                              }}
+                              style={{
+                                backgroundColor:
+                                  ann.fillColor && ann.fillColor !== 'transparent'
+                                    ? ann.fillColor
+                                    : 'rgba(255,255,255,0.94)',
+                              }}
+                              className="block w-full min-h-full rounded-[2px] border border-blue-500 p-0 shadow-xs"
+                            >
+                              <RichTextRunEditor
+                                ref={runEditorRef}
+                                autoFocus
+                                runs={normalizeRuns(ann.runs, ann.text || '', baseStyle)}
+                                baseStyle={baseStyle}
+                                fontSizeScale={ptToCssPx}
+                                fontFamily={cssFamilyForAnnotation(ann)}
+                                lineHeight={ann.lineHeight || 1.2}
+                                placeholder="Type text..."
+                                ariaLabel="Edit PDF text"
+                                onSelectionStyleChange={(st, hasSelection) => {
+                                  setActiveRunStyle({ ...st, hasSelection });
+                                }}
+                                onChange={(nextRuns: RichTextRun[], nextText: string) => {
+                                  dispatchHistory({
+                                    type: 'LIVE_PATCH',
+                                    updater: (prev) => ({
+                                      ...prev,
+                                      annotations: prev.annotations.map((a) =>
+                                        a.id === ann.id ? { ...a, text: nextText, runs: nextRuns } : a
+                                      ),
+                                    }),
+                                  });
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    commitActiveTextEdit('cancel');
+                                  } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    commitActiveTextEdit('commit');
+                                  }
+                                }}
+                                className="min-h-full w-full"
+                              />
+                            </div>
+                          ) : (
+                            <div
+                              style={{
+                                fontSize: `${fontSizePx}px`,
+                                fontFamily: cssFamilyForAnnotation(ann),
+                                fontWeight: ann.fontWeight === 'bold' ? 700 : 400,
+                                fontStyle: ann.fontStyle === 'italic' ? 'italic' : 'normal',
+                                lineHeight: ann.lineHeight || 1.2,
+                                color: ann.color || '#111827',
+                                backgroundColor: inlineBg,
+                              }}
+                              className="h-full w-full whitespace-pre-wrap break-words overflow-visible"
+                            >
+                              <RichTextRunsView
+                                runs={ann.runs}
+                                fallbackText={ann.text || ''}
+                                baseStyle={baseStyle}
+                                fontSizeScale={ptToCssPx}
+                              />
+                            </div>
+                          );
+                        })()}
 
                       {(ann.type === 'image' || ann.type === 'signature') && ann.imageDataUrl && (
                         <img
@@ -1567,7 +2404,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                         />
                       )}
 
-                      {selected && tool === 'select' && ann.type !== 'draw' && ann.type !== 'arrow' && (
+                      {selected && !isEditing && tool === 'select' && ann.type !== 'draw' && ann.type !== 'arrow' && (
                         <button
                           type="button"
                           onPointerDown={(e) => startResizeAnn(e, ann)}
@@ -1578,6 +2415,37 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                     </div>
                   );
                 })}
+
+                {/* LAYER 4: Clickable real embedded PDF text lines when Edit Text mode is active */}
+                {tool === 'edit-text' &&
+                  detectedTextBlocks.map((block) => {
+                    const alreadyEdited = pageAnnotations.some(
+                      (a) => a.type === 'text' && a.sourceBlockId === block.id
+                    );
+                    return (
+                      <button
+                        key={block.id}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          replaceDetectedTextBlock(block);
+                        }}
+                        title={alreadyEdited ? `Re-edit "${block.str}"` : `Edit "${block.str}"`}
+                        style={{
+                          left: `${block.coverRect.x * 100}%`,
+                          top: `${block.coverRect.y * 100}%`,
+                          width: `${block.coverRect.w * 100}%`,
+                          height: `${block.coverRect.h * 100}%`,
+                          touchAction: 'pan-x pan-y',
+                        }}
+                        className={`absolute rounded-[2px] border transition-colors ${
+                          alreadyEdited
+                            ? 'border-emerald-500/90 bg-emerald-500/10 hover:bg-emerald-500/20'
+                            : 'border-dashed border-blue-500/75 bg-blue-500/8 hover:border-blue-700 hover:bg-blue-500/20'
+                        }`}
+                      />
+                    );
+                  })}
               </div>
             </div>
 
@@ -1586,7 +2454,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
               <button
                 type="button"
                 disabled={currentPageIdx === 0}
-                onClick={() => setCurrentPageIdx((p) => Math.max(0, p - 1))}
+                onClick={() => goToPage(currentPageIdx - 1)}
                 aria-label="Previous page"
                 className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800"
               >
@@ -1598,7 +2466,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
               <button
                 type="button"
                 disabled={currentPageIdx >= state.pages.length - 1}
-                onClick={() => setCurrentPageIdx((p) => Math.min(state.pages.length - 1, p + 1))}
+                onClick={() => goToPage(currentPageIdx + 1)}
                 aria-label="Next page"
                 className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800"
               >
@@ -1616,16 +2484,23 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
               <div className="mx-0.5 h-5 w-px bg-slate-200 dark:bg-slate-700" />
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.2).toFixed(2))))}
+                onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
                 aria-label="Zoom out"
                 className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <ZoomOut className="h-4 w-4" />
               </button>
-              <span className="w-10 text-center font-mono tabular-nums">{Math.round(zoom * 100)}%</span>
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.2).toFixed(2))))}
+                onClick={() => setZoom(1)}
+                title="Reset zoom to 100%"
+                className="w-11 text-center font-mono tabular-nums hover:text-blue-700"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.25).toFixed(2))))}
                 aria-label="Zoom in"
                 className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
               >
@@ -1658,7 +2533,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTool(item.id)}
+                onClick={() => switchTool(item.id)}
                 className={`flex min-h-[44px] min-w-[50px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg px-2 text-[10px] font-medium transition-colors ${
                   active
                     ? 'bg-blue-700 text-white'
@@ -1731,7 +2606,18 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
               <button
                 key={c}
                 type="button"
-                onClick={() => setColor(c)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setColor(c);
+                  if (selectedAnnId) {
+                    pushState((prev) => ({
+                      ...prev,
+                      annotations: prev.annotations.map((a) =>
+                        a.id === selectedAnnId ? { ...a, color: c } : a
+                      ),
+                    }));
+                  }
+                }}
                 aria-label={`Select color ${c}`}
                 style={{ backgroundColor: c }}
                 className={`h-6 w-6 rounded-full border-2 transition-transform ${
@@ -1787,7 +2673,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setCurrentPageIdx(idx);
+                  goToPage(idx);
                   setPagesModalOpen(false);
                 }}
                 className="text-left"
@@ -1899,11 +2785,12 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       >
         <canvas
           ref={sigCanvasRef}
-          width={380}
-          height={160}
+          width={600}
+          height={240}
           onPointerDown={sigStart}
           onPointerMove={sigMove}
           onPointerUp={sigEnd}
+          onPointerCancel={sigEnd}
           onPointerLeave={sigEnd}
           className="w-full touch-none rounded-xl border border-dashed border-slate-300 bg-white cursor-crosshair"
         />
@@ -1938,6 +2825,35 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             <span className="text-xs text-slate-500">Object streams</span>
           </button>
 
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={() => void handleExportCurrentPagePng()}
+            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-slate-300 px-4 py-3 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-slate-100 dark:hover:bg-slate-800"
+          >
+            <span className="flex items-center gap-2">
+              <FileImage className="h-4 w-4" />
+              <span>Export Page {currentPageIdx + 1} as Image</span>
+            </span>
+            <span className="text-xs text-slate-500">.png</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={() => {
+              setExportModalOpen(false);
+              void handleSaveCheckpoint();
+            }}
+            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-slate-300 px-4 py-3 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-slate-100 dark:hover:bg-slate-800"
+          >
+            <span className="flex items-center gap-2">
+              <History className="h-4 w-4" />
+              <span>Save Version Checkpoint</span>
+            </span>
+            <span className="text-xs text-slate-500">Local</span>
+          </button>
+
           <div className="rounded-xl border border-slate-200 p-3.5 dark:border-slate-700">
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
               Split / Extract Selected Pages (e.g. 1, 3-5)
@@ -1961,6 +2877,21 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             </div>
           </div>
 
+          <button
+            type="button"
+            onClick={() => {
+              setExportModalOpen(false);
+              mergeInputRef.current?.click();
+            }}
+            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-dashed border-slate-300 px-4 py-3 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <span className="flex items-center gap-2">
+              <Layers className="h-4 w-4" />
+              <span>Merge / Import PDF</span>
+            </span>
+            <span className="text-xs text-slate-500">Append pages</span>
+          </button>
+
           {doc.originalBlobKey && (
             <button
               type="button"
@@ -1983,7 +2914,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         getPageCanvas={getPageCanvasForOcr}
         onSaveOcrResults={handleSaveOcrResults}
         onClearPageOcr={handleClearPageOcr}
-        onJumpToPage={(idx) => setCurrentPageIdx(idx)}
+        onJumpToPage={(idx) => goToPage(idx)}
         onClose={() => setOcrModalOpen(false)}
         onNotify={onNotify}
       />
@@ -1995,7 +2926,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         title="PDF Pages"
         pages={drawerPages}
         activeIndex={currentPageIdx}
-        onSelectPage={(idx) => setCurrentPageIdx(idx)}
+        onSelectPage={(idx) => goToPage(idx)}
         onReorderPage={reorderPage}
         onDuplicatePage={duplicatePage}
         onDeletePage={deletePage}

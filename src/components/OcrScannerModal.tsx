@@ -388,7 +388,7 @@ export const OcrScannerModal: React.FC<OcrScannerModalProps> = ({
         </div>
 
         {/* Scrollable Body */}
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 pb-safe">
+        <div className="scroll-touch min-h-0 flex-1 overflow-y-auto overscroll-y-contain p-4 pb-safe">
           {tab === 'scan' ? (
             <div className="space-y-4">
               {/* Controls */}

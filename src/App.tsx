@@ -5,6 +5,7 @@ import type {
   PdfDocState,
   StorageQuotaInfo,
   ThemeMode,
+  TrashRetentionKey,
   WordDocState,
   WorkspaceFolder,
 } from './types';
@@ -18,6 +19,8 @@ import {
   listVersions,
   loadBlob,
   permanentlyDeleteDocument,
+  purgeExpiredTrash,
+  requestPersistentStorage,
   restoreVersionSnapshot,
   saveBlob,
   saveDocument,
@@ -27,7 +30,14 @@ import {
 import { generatePdfThumbnail } from './lib/pdfEngine';
 import { importDocxToHtml } from './lib/docxEngine';
 import { createTemplateSlides, importPptxBasic } from './lib/pptxEngine';
-import { processImageFile, stripExtension, uid, validateUploadFile } from './lib/utils';
+import {
+  TRASH_RETENTION_LABEL,
+  isQuotaExceededError,
+  processImageFile,
+  stripExtension,
+  uid,
+  validateUploadFile,
+} from './lib/utils';
 import { Dashboard, type NavSection } from './components/Dashboard';
 import { SettingsView } from './components/SettingsView';
 import { PdfStudio } from './components/studios/PdfStudio';
@@ -52,6 +62,7 @@ export default function App() {
     persisted: false,
   });
   const [theme, setTheme] = useState<ThemeMode>('light');
+  const [trashRetention, setTrashRetention] = useState<TrashRetentionKey>('30d');
   const [activeNav, setActiveNav] = useState<NavSection>('recent');
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [openDocId, setOpenDocId] = useState<string | null>(null);
@@ -79,9 +90,32 @@ export default function App() {
   useEffect(() => {
     const boot = async () => {
       try {
-        const savedTheme = await getSetting<ThemeMode>('theme', 'light');
+        const [savedTheme, savedRetention] = await Promise.all([
+          getSetting<ThemeMode>('theme', 'light'),
+          getSetting<TrashRetentionKey>('trashRetention', '30d'),
+        ]);
         setTheme(savedTheme);
+        setTrashRetention(savedRetention);
         document.documentElement.classList.toggle('dark', savedTheme === 'dark');
+
+        // Auto-empty expired Trash items on boot
+        const purged = await purgeExpiredTrash(savedRetention);
+        if (purged > 0) {
+          notify(
+            `Emptied ${purged} expired ${purged === 1 ? 'file' : 'files'} from Trash.`,
+            'info'
+          );
+        }
+
+        // Request persistent browser storage once automatically so OS eviction is less likely
+        const askedPersist = await getSetting<boolean>('persistRequested', false);
+        if (!askedPersist) {
+          await setSetting('persistRequested', true);
+          void requestPersistentStorage().then(() =>
+            getStorageQuotaInfo().then(setQuota).catch(() => undefined)
+          );
+        }
+
         await refreshData();
       } catch (err) {
         notify(
@@ -99,6 +133,21 @@ export default function App() {
     setTheme(next);
     document.documentElement.classList.toggle('dark', next === 'dark');
     void setSetting('theme', next);
+  };
+
+  const handleChangeTrashRetention = async (next: TrashRetentionKey) => {
+    setTrashRetention(next);
+    await setSetting('trashRetention', next);
+    const purged = await purgeExpiredTrash(next);
+    if (purged > 0) {
+      await refreshData();
+      notify(
+        `Trash set to ${TRASH_RETENTION_LABEL[next]}. Removed ${purged} expired ${purged === 1 ? 'file' : 'files'}.`,
+        'info'
+      );
+    } else {
+      notify(`Trash will auto-empty after ${TRASH_RETENTION_LABEL[next]}.`, 'success');
+    }
   };
 
   const handleDocUpdated = useCallback((updated: DocumentRecord) => {
@@ -137,9 +186,20 @@ export default function App() {
       storageBackend: 'idb',
       state,
     };
-    await saveDocument(doc);
-    handleDocUpdated(doc);
-    setOpenDocId(doc.id);
+    try {
+      const saved = await saveDocument(doc);
+      handleDocUpdated(saved);
+      setOpenDocId(saved.id);
+    } catch (err) {
+      notify(
+        isQuotaExceededError(err)
+          ? 'Storage full — free space or empty Trash before creating a new document.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to create document.',
+        'error'
+      );
+    }
   };
 
   const handleCreateSlides = async () => {
@@ -164,9 +224,20 @@ export default function App() {
       pageCount: state.slides.length,
       state,
     };
-    await saveDocument(doc);
-    handleDocUpdated(doc);
-    setOpenDocId(doc.id);
+    try {
+      const saved = await saveDocument(doc);
+      handleDocUpdated(saved);
+      setOpenDocId(saved.id);
+    } catch (err) {
+      notify(
+        isQuotaExceededError(err)
+          ? 'Storage full — free space or empty Trash before creating a presentation.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to create presentation.',
+        'error'
+      );
+    }
   };
 
   const handleCreateImagePdf = async () => {
@@ -192,9 +263,20 @@ export default function App() {
       storageBackend: 'idb',
       state,
     };
-    await saveDocument(doc);
-    handleDocUpdated(doc);
-    setOpenDocId(doc.id);
+    try {
+      const saved = await saveDocument(doc);
+      handleDocUpdated(saved);
+      setOpenDocId(saved.id);
+    } catch (err) {
+      notify(
+        isQuotaExceededError(err)
+          ? 'Storage full — free space or empty Trash first.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to create Images-to-PDF project.',
+        'error'
+      );
+    }
   };
 
   const handleUploadFiles = async (fileList: FileList | File[]) => {
@@ -651,6 +733,8 @@ export default function App() {
           documents={documents}
           folders={folders}
           quota={quota}
+          trashRetention={trashRetention}
+          onChangeTrashRetention={(k) => void handleChangeTrashRetention(k)}
           isOnline={isOnline}
           theme={theme}
           activeNav={activeNav}
@@ -681,6 +765,8 @@ export default function App() {
             theme={theme}
             onToggleTheme={handleToggleTheme}
             quota={quota}
+            trashRetention={trashRetention}
+            onChangeTrashRetention={(k) => void handleChangeTrashRetention(k)}
             onRefreshData={refreshData}
             onSeedBctFolders={() => void handleSeedBctFolders()}
             onNotify={notify}

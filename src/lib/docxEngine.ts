@@ -17,7 +17,7 @@ import {
   WidthType,
 } from 'docx';
 import type { WordDocState } from '../types';
-import { dataUrlToUint8Array } from './utils';
+import { dataUrlToUint8Array, downscaleDataUrlIfLarge } from './utils';
 
 export async function importDocxToHtml(file: File): Promise<{ html: string; warnings: string[] }> {
   const arrayBuffer = await file.arrayBuffer();
@@ -26,7 +26,9 @@ export async function importDocxToHtml(file: File): Promise<{ html: string; warn
     {
       convertImage: mammoth.images.imgElement(async (image) => {
         const base64 = await image.read('base64');
-        return { src: `data:${image.contentType};base64,${base64}` };
+        const raw = `data:${image.contentType};base64,${base64}`;
+        const optimized = await downscaleDataUrlIfLarge(raw, 1400, 0.82);
+        return { src: optimized };
       }),
     }
   );
@@ -137,6 +139,15 @@ async function parseInlineRuns(
   }
   if (el.style.fontFamily) {
     next.font = el.style.fontFamily.replace(/['"]/g, '').split(',')[0].trim();
+  }
+  if (el.style.fontSize) {
+    const rawFs = el.style.fontSize.trim().toLowerCase();
+    const num = parseFloat(rawFs);
+    if (Number.isFinite(num) && num > 0) {
+      // docx library expects half-points (1pt = 2 half-pt; 1px ≈ 0.75pt = 1.5 half-pt)
+      const pt = rawFs.endsWith('px') ? num * 0.75 : rawFs.endsWith('rem') || rawFs.endsWith('em') ? num * 12 : num;
+      next.sizeHalfPt = Math.max(8, Math.round(pt * 2));
+    }
   }
 
   const out: Array<TextRun | ImageRun> = [];

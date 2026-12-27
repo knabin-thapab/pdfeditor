@@ -1,5 +1,6 @@
 import { PDFDocument } from 'pdf-lib';
 import type { CoverPageData } from '../types';
+import { ensureDevanagariFontsLoaded } from './devanagariFont';
 import { dataUrlToUint8Array, loadImage } from './utils';
 
 function wrapCanvasText(
@@ -64,6 +65,7 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
   width: number;
   height: number;
 }> {
+  await ensureDevanagariFontsLoaded();
   const W = 1240; // ~150 DPI A4 width
   const H = 1754; // ~150 DPI A4 height
   const canvas = document.createElement('canvas');
@@ -101,7 +103,7 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
 
     // Kicker
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.font = '600 30px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = '600 30px "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     ctx.textAlign = 'left';
     if (cover.kicker) ctx.fillText(cover.kicker, 110, 420);
 
@@ -111,7 +113,7 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
 
     // Title
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '700 84px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = '700 84px "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     const titleLines = wrapCanvasText(ctx, cover.title || 'Document Title', W - 220);
     let y = 570;
     for (const line of titleLines.slice(0, 4)) {
@@ -121,7 +123,7 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
 
     // Subtitle
     ctx.fillStyle = 'rgba(241,245,249,0.92)';
-    ctx.font = '400 38px "DM Sans", system-ui, sans-serif';
+    ctx.font = '400 38px "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     const subLines = wrapCanvasText(ctx, cover.subtitle || '', W - 220);
     y += 18;
     for (const line of subLines.slice(0, 3)) {
@@ -138,10 +140,10 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
     ctx.stroke();
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '600 30px "DM Sans", system-ui, sans-serif';
+    ctx.font = '600 30px "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     if (cover.author) ctx.fillText(cover.author, 110, H - 225);
     ctx.fillStyle = 'rgba(226,232,240,0.9)';
-    ctx.font = '400 28px "DM Sans", system-ui, sans-serif';
+    ctx.font = '400 28px "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     if (cover.institution) ctx.fillText(cover.institution, 110, H - 175);
     if (cover.date) ctx.fillText(cover.date, 110, H - 125);
   } else if (cover.template === 'modern-split') {
@@ -156,12 +158,12 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
     }
 
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.font = '600 28px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = '600 28px "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     ctx.textAlign = 'left';
     if (cover.kicker) ctx.fillText(cover.kicker, 110, 200);
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '700 82px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = '700 82px "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     const titleLines = wrapCanvasText(ctx, cover.title || 'Document Title', W - 220);
     let y = 390;
     for (const line of titleLines.slice(0, 4)) {
@@ -171,7 +173,7 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
 
     // Bottom clean area
     ctx.fillStyle = '#334155';
-    ctx.font = '400 40px "DM Sans", system-ui, sans-serif';
+    ctx.font = '400 40px "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     const subLines = wrapCanvasText(ctx, cover.subtitle || '', W - 220);
     let sy = heroH + 140;
     for (const line of subLines.slice(0, 3)) {
@@ -180,10 +182,10 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
     }
 
     ctx.fillStyle = '#0F172A';
-    ctx.font = '600 32px "DM Sans", system-ui, sans-serif';
+    ctx.font = '600 32px "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     if (cover.author) ctx.fillText(cover.author, 110, H - 250);
     ctx.fillStyle = '#64748B';
-    ctx.font = '400 28px "DM Sans", system-ui, sans-serif';
+    ctx.font = '400 28px "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     if (cover.institution) ctx.fillText(cover.institution, 110, H - 195);
     if (cover.date) ctx.fillText(cover.date, 110, H - 140);
   } else if (cover.template === 'editorial') {
@@ -197,12 +199,12 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
     ctx.fillRect(0, 0, 26, H);
 
     ctx.fillStyle = '#475569';
-    ctx.font = '600 28px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = '600 28px "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     ctx.textAlign = 'left';
     if (cover.kicker) ctx.fillText(cover.kicker, 130, 310);
 
     ctx.fillStyle = '#0F172A';
-    ctx.font = '700 88px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = '700 88px "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     const titleLines = wrapCanvasText(ctx, cover.title || 'Document Title', W - 240);
     let y = 450;
     for (const line of titleLines.slice(0, 4)) {
@@ -218,7 +220,7 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
     ctx.stroke();
 
     ctx.fillStyle = '#475569';
-    ctx.font = '400 38px "DM Sans", system-ui, sans-serif';
+    ctx.font = '400 38px "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     const subLines = wrapCanvasText(ctx, cover.subtitle || '', W - 240);
     let sy = y + 90;
     for (const line of subLines.slice(0, 3)) {
@@ -227,10 +229,10 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
     }
 
     ctx.fillStyle = '#0F172A';
-    ctx.font = '600 30px "DM Sans", system-ui, sans-serif';
+    ctx.font = '600 30px "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     if (cover.author) ctx.fillText(cover.author, 130, H - 240);
     ctx.fillStyle = '#64748B';
-    ctx.font = '400 28px "DM Sans", system-ui, sans-serif';
+    ctx.font = '400 28px "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     if (cover.institution) ctx.fillText(cover.institution, 130, H - 188);
     if (cover.date) ctx.fillText(cover.date, 130, H - 136);
   } else {
@@ -249,15 +251,15 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#334155';
-    ctx.font = '600 30px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = '600 30px "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     if (cover.institution) ctx.fillText(cover.institution, W / 2, 230);
 
     ctx.fillStyle = accent;
-    ctx.font = '600 26px "DM Sans", system-ui, sans-serif';
+    ctx.font = '600 26px "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     if (cover.kicker) ctx.fillText(cover.kicker, W / 2, 410);
 
     ctx.fillStyle = '#0F172A';
-    ctx.font = '700 76px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = '700 76px "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     const titleLines = wrapCanvasText(ctx, cover.title || 'Document Title', W - 260);
     let y = 620;
     for (const line of titleLines.slice(0, 4)) {
@@ -273,7 +275,7 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
     ctx.stroke();
 
     ctx.fillStyle = '#475569';
-    ctx.font = '400 36px "DM Sans", system-ui, sans-serif';
+    ctx.font = '400 36px "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     const subLines = wrapCanvasText(ctx, cover.subtitle || '', W - 260);
     let sy = y + 86;
     for (const line of subLines.slice(0, 3)) {
@@ -282,10 +284,10 @@ export async function buildCoverPagePdfBlob(cover: CoverPageData): Promise<{
     }
 
     ctx.fillStyle = '#0F172A';
-    ctx.font = '600 32px "DM Sans", system-ui, sans-serif';
+    ctx.font = '600 32px "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     if (cover.author) ctx.fillText(cover.author, W / 2, H - 270);
     ctx.fillStyle = '#64748B';
-    ctx.font = '400 28px "DM Sans", system-ui, sans-serif';
+    ctx.font = '400 28px "DM Sans", "Noto Sans Devanagari", system-ui, sans-serif';
     if (cover.date) ctx.fillText(cover.date, W / 2, H - 210);
   }
 

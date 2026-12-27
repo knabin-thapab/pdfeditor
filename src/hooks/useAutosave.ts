@@ -6,32 +6,41 @@ import { useOnlineStatus } from './useOnlineStatus';
 interface UseAutosaveOptions<T> {
   value: T;
   onSave: (val: T) => Promise<void>;
+  /** Optional callback to record an automatic version snapshot (max 5 kept per document). */
+  onAutoSnapshot?: (val: T) => Promise<void>;
   delayMs?: number;
   checkpointMs?: number;
+  autoSnapshotMs?: number;
   enabled?: boolean;
 }
 
 export function useAutosave<T>({
   value,
   onSave,
+  onAutoSnapshot,
   delayMs = 900,
   checkpointMs = 30000,
+  autoSnapshotMs = 90000,
   enabled = true,
 }: UseAutosaveOptions<T>) {
   const isOnline = useOnlineStatus();
   const [status, setStatus] = useState<SaveStatus>('saved');
   const [lastSavedAt, setLastSavedAt] = useState<number>(Date.now());
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
 
   const valueRef = useRef(value);
   const onSaveRef = useRef(onSave);
+  const onAutoSnapshotRef = useRef(onAutoSnapshot);
   const isDirtyRef = useRef(false);
   const isSavingRef = useRef(false);
   const initialMountRef = useRef(true);
+  const lastSnapshotAtRef = useRef<number>(Date.now());
   const timerRef = useRef<number | null>(null);
 
   valueRef.current = value;
   onSaveRef.current = onSave;
+  onAutoSnapshotRef.current = onAutoSnapshot;
 
   const commitSave = useCallback(async (force = false): Promise<boolean> => {
     if (!enabled) return true;
@@ -50,7 +59,16 @@ export function useAutosave<T>({
     try {
       await onSaveRef.current(valueRef.current);
       isDirtyRef.current = false;
+      setQuotaExceeded(false);
       setLastSavedAt(Date.now());
+
+      if (
+        onAutoSnapshotRef.current &&
+        Date.now() - lastSnapshotAtRef.current >= autoSnapshotMs
+      ) {
+        lastSnapshotAtRef.current = Date.now();
+        void onAutoSnapshotRef.current(valueRef.current).catch(() => undefined);
+      }
 
       const quota = await getStorageQuotaInfo();
       if (quota.percentUsed >= 85) {
@@ -60,14 +78,22 @@ export function useAutosave<T>({
       }
       return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to write to local browser storage.';
+      const isQuota =
+        (err instanceof Error && err.name === 'QuotaExceededError') ||
+        /quota/i.test(err instanceof Error ? err.message : '');
+      setQuotaExceeded(isQuota);
+      const msg = isQuota
+        ? 'Storage full — edits kept safely in memory. Export or free space.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to write to local browser storage.';
       setErrorMessage(msg);
-      setStatus('error');
+      setStatus(isQuota ? 'storage_warning' : 'error');
       return false;
     } finally {
       isSavingRef.current = false;
     }
-  }, [enabled]);
+  }, [enabled, autoSnapshotMs]);
 
   // Debounce changes
   useEffect(() => {
@@ -124,6 +150,7 @@ export function useAutosave<T>({
     status,
     lastSavedAt,
     errorMessage,
+    quotaExceeded,
     saveNow: () => commitSave(true),
     hasUnsavedChanges: () => isDirtyRef.current,
   };

@@ -20,18 +20,50 @@ export interface WorkspaceFolder {
   updatedAt: number;
 }
 
+export interface PdfCoverRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface RichTextRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  color?: string;
+  /** Exact font size: PDF points in PdfStudio, stage px (960x540) in SlidesStudio. */
+  fontSize?: number;
+}
+
 export interface PdfAnnotation {
   id: string;
   pageIndex: number;
   type: 'text' | 'image' | 'highlight' | 'underline' | 'draw' | 'rect' | 'ellipse' | 'arrow' | 'signature';
-  // Normalized coordinates relative to unrotated displayed page [0..1]
+  // Normalized coordinates relative to visually displayed page [0..1] (top-down)
   x: number;
   y: number;
   w: number;
   h: number;
   rotation?: number;
   text?: string;
-  fontSize?: number;
+  /** Optional rich-text character runs for selection-level bold/italic/color/size formatting. */
+  runs?: RichTextRun[];
+  originalText?: string;
+  isReplacement?: boolean;
+  /** Exact tight bounding box of the original PDF text being covered (normalized [0..1]). */
+  coverRect?: PdfCoverRect;
+  /** Normalized baseline Y (top-down) of the first line of the original text for exact alignment. */
+  baselineY?: number;
+  /** Stable signature of the source text block to avoid duplicate overlays on re-click. */
+  sourceBlockId?: string;
+  fontSize?: number; // Legacy 600px-normalized size kept for backward compatibility
+  fontSizePt?: number; // Exact PDF point size (preferred)
+  fontFamily?: 'helvetica' | 'times' | 'courier';
+  fontWeight?: 'normal' | 'bold';
+  fontStyle?: 'normal' | 'italic';
+  lineHeight?: number;
+  letterSpacing?: number;
   color?: string;
   fillColor?: string;
   strokeWidth?: number;
@@ -97,6 +129,8 @@ export interface SlideElement {
   w: number;
   h: number;
   text?: string;
+  /** Optional rich-text character runs for selection-level bold/italic/color/size formatting. */
+  runs?: RichTextRun[];
   fontSize?: number;
   fontFamily?: string;
   fontWeight?: 'normal' | 'bold';
@@ -176,7 +210,11 @@ export interface VersionSnapshot {
   createdAt: number;
   state: DocEditorState;
   sizeBytes: number;
+  /** True for automatic snapshots (capped at max 5 per document). */
+  isAuto?: boolean;
 }
+
+export type TrashRetentionKey = '24h' | '3d' | '7d' | '30d';
 
 export interface StorageQuotaInfo {
   usage: number;
@@ -184,4 +222,13 @@ export interface StorageQuotaInfo {
   percentUsed: number;
   opfsSupported: boolean;
   persisted: boolean;
+}
+
+export interface DocStorageBreakdown {
+  docId: string;
+  title: string;
+  type: DocumentType;
+  bytes: number;
+  versionCount: number;
+  deleted: boolean;
 }

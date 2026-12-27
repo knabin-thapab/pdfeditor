@@ -207,3 +207,80 @@ export function estimateJsonBytes(val: unknown): number {
     return 0;
   }
 }
+
+/**
+ * Automatically downscales large embedded data URL images (e.g. from DOCX/paste/camera)
+ * to keep IndexedDB lean on mid-range Android devices. Safely no-ops in non-DOM environments.
+ */
+export async function downscaleDataUrlIfLarge(
+  dataUrl: string,
+  maxDimension = 1600,
+  quality = 0.82
+): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
+  if (typeof document === 'undefined' || typeof Image === 'undefined') return dataUrl;
+  try {
+    const img = await loadImage(dataUrl);
+    const natW = img.naturalWidth;
+    const natH = img.naturalHeight;
+    const approxBytes = Math.round((dataUrl.length * 3) / 4);
+    const needsResize = natW > maxDimension || natH > maxDimension;
+    const needsCompress = approxBytes > 450 * 1024;
+    if (!needsResize && !needsCompress) return dataUrl;
+
+    let w = natW;
+    let h = natH;
+    if (needsResize) {
+      const s = maxDimension / Math.max(w, h);
+      w = Math.max(1, Math.round(w * s));
+      h = Math.max(1, Math.round(h * s));
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return dataUrl;
+    const isPng = dataUrl.startsWith('data:image/png') && approxBytes < 900 * 1024;
+    if (!isPng) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.drawImage(img, 0, 0, w, h);
+    const next = canvas.toDataURL(isPng ? 'image/png' : 'image/jpeg', quality);
+    // Keep whichever is smaller so we never accidentally inflate a crisp small PNG
+    return next.length < dataUrl.length ? next : dataUrl;
+  } catch {
+    return dataUrl;
+  }
+}
+
+export function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number; message?: string };
+  if (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED') return true;
+  if (e.code === 22 || e.code === 1014) return true;
+  return /quota/i.test(e.message || '');
+}
+
+export const TRASH_RETENTION_MS: Record<'24h' | '3d' | '7d' | '30d', number> = {
+  '24h': 24 * 60 * 60 * 1000,
+  '3d': 3 * 24 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
+  '30d': 30 * 24 * 60 * 60 * 1000,
+};
+
+export const TRASH_RETENTION_LABEL: Record<'24h' | '3d' | '7d' | '30d', string> = {
+  '24h': '24 hours',
+  '3d': '3 days',
+  '7d': '7 days',
+  '30d': '30 days',
+};
+
+export function formatTimeRemaining(ms: number): string {
+  if (ms <= 0) return 'Scheduled for removal';
+  const hours = Math.ceil(ms / (60 * 60 * 1000));
+  if (hours < 24) return `${hours}h left`;
+  const days = Math.ceil(ms / (24 * 60 * 60 * 1000));
+  return `${days}d left`;
+}
+

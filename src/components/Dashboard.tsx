@@ -32,11 +32,18 @@ import type {
   PdfDocState,
   StorageQuotaInfo,
   ThemeMode,
+  TrashRetentionKey,
   VersionSnapshot,
   WorkspaceFolder,
 } from '../types';
 import { findOcrSnippet } from '../lib/ocrEngine';
-import { formatBytes, formatRelativeTime } from '../lib/utils';
+import {
+  TRASH_RETENTION_LABEL,
+  TRASH_RETENTION_MS,
+  formatBytes,
+  formatRelativeTime,
+  formatTimeRemaining,
+} from '../lib/utils';
 import { Modal } from './ui/Modal';
 import { PWAInstallButton } from './ui/PWAInstallButton';
 
@@ -46,6 +53,8 @@ interface DashboardProps {
   documents: DocumentRecord[];
   folders: WorkspaceFolder[];
   quota: StorageQuotaInfo;
+  trashRetention: TrashRetentionKey;
+  onChangeTrashRetention: (next: TrashRetentionKey) => void;
   isOnline: boolean;
   theme: ThemeMode;
   activeNav: NavSection;
@@ -99,6 +108,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   documents,
   folders,
   quota,
+  trashRetention,
+  onChangeTrashRetention,
   isOnline,
   activeNav,
   activeFolderId,
@@ -266,7 +277,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   return (
     <div
-      className="flex min-h-dvh w-full bg-[#F7F8FA] text-[#111827] dark:bg-[#0E1116] dark:text-[#F1F5F9]"
+      className="studio-shell flex w-full bg-[#F7F8FA] text-[#111827] dark:bg-[#0E1116] dark:text-[#F1F5F9]"
       onDragOver={(e) => {
         e.preventDefault();
         if (!isDragOver) setIsDragOver(true);
@@ -316,7 +327,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       )}
 
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-64 lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white dark:lg:border-slate-800 dark:lg:bg-[#131720]">
+      <aside className="hidden lg:flex lg:h-full lg:w-64 lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white dark:lg:border-slate-800 dark:lg:bg-[#131720]">
         <div className="flex h-14 items-center gap-2.5 border-b border-slate-200 px-5 dark:border-slate-800">
           <img
             src="/icon.svg"
@@ -339,7 +350,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </button>
         </div>
 
-        <nav className="min-h-0 flex-1 overflow-y-auto px-3 pb-4" aria-label="Workspace navigation">
+        <nav className="scroll-touch min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-3 pb-4" aria-label="Workspace navigation">
           <div className="space-y-0.5">
             {navItems.map((item) => {
               const active = activeNav === item.id;
@@ -465,9 +476,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
       </aside>
 
       {/* Main Column */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {/* Compact Top Bar (<= 56px) */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-sm dark:border-slate-800 dark:bg-[#131720]/95 lg:px-8">
+        <header className="z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-sm dark:border-slate-800 dark:bg-[#131720]/95 lg:px-8">
           <div className="flex min-w-0 items-center gap-2.5">
             <img
               src="/icon.svg"
@@ -503,8 +514,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </header>
 
-        {/* Main Content */}
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 pt-5 lg:px-8 lg:pb-12">
+        {/* Main Scrollable Content — dedicated viewport scroller works seamlessly on mobile & desktop */}
+        <main className="scroll-touch min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain">
+          <div className="mx-auto w-full max-w-6xl px-4 pb-28 pt-5 lg:px-8 lg:pb-12">
           {activeNav === 'settings' ? (
             children
           ) : (
@@ -548,7 +560,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between gap-2 sm:justify-end">
-                  <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-200/70 p-1 dark:bg-slate-800/80">
+                  <div className="scroll-touch-x flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-200/70 p-1 dark:bg-slate-800/80">
                     {(['all', 'pdf', 'word', 'slides', 'image-pdf'] as const).map((t) => (
                       <button
                         key={t}
@@ -740,10 +752,28 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
               {/* Documents List / Grid */}
               <section aria-label="Documents">
-                {activeNav === 'trash' && filteredDocs.length > 0 && (
-                  <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
-                    Items in Recently Deleted stay on your device until you restore or permanently delete them.
-                  </p>
+                {activeNav === 'trash' && (
+                  <div className="mb-4 flex flex-col gap-2.5 rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 text-xs text-amber-950 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between">
+                    <p className="leading-relaxed">
+                      <strong>Auto-empty notice:</strong> Items in Recently Deleted are permanently
+                      removed after <strong>{TRASH_RETENTION_LABEL[trashRetention]}</strong>. Restore
+                      any file before it expires.
+                    </p>
+                    <label className="flex shrink-0 items-center gap-2">
+                      <span className="font-medium whitespace-nowrap">Empty after:</span>
+                      <select
+                        aria-label="Empty trash after"
+                        value={trashRetention}
+                        onChange={(e) => onChangeTrashRetention(e.target.value as TrashRetentionKey)}
+                        className="h-9 rounded-lg border border-amber-300 bg-white px-2 text-xs font-medium text-slate-900 dark:border-amber-700 dark:bg-slate-900 dark:text-slate-100"
+                      >
+                        <option value="24h">24 hours</option>
+                        <option value="3d">3 days</option>
+                        <option value="7d">7 days</option>
+                        <option value="30d">30 days</option>
+                      </select>
+                    </label>
+                  </div>
                 )}
 
                 {filteredDocs.length === 0 ? (
@@ -837,7 +867,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             </p>
                             <p className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
                               {doc.deletedAt
-                                ? 'Deleted — tap to recover'
+                                ? `Deletes automatically (${formatTimeRemaining(
+                                    TRASH_RETENTION_MS[trashRetention] - (Date.now() - doc.deletedAt)
+                                  )}) — tap to recover`
                                 : doc.storageBackend === 'opfs'
                                   ? 'Local file storage (OPFS)'
                                   : 'Saved locally'}
@@ -902,7 +934,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             </p>
                             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                               {TYPE_LABEL[doc.type]} · {formatRelativeTime(doc.updatedAt)} ·{' '}
-                              {formatBytes(doc.sizeBytes)} · Local
+                              {formatBytes(doc.sizeBytes)} ·{' '}
+                              {doc.deletedAt
+                                ? formatTimeRemaining(
+                                    TRASH_RETENTION_MS[trashRetention] - (Date.now() - doc.deletedAt)
+                                  )
+                                : 'Local'}
                             </p>
                             {ocrMatchesByDocId.has(doc.id) && (
                               <p className="mt-0.5 truncate text-[11px] text-blue-700 dark:text-blue-300">
@@ -941,6 +978,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </section>
             </>
           )}
+          </div>
         </main>
       </div>
 

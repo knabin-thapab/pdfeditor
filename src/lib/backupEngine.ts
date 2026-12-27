@@ -19,16 +19,19 @@ export interface BackupManifest {
   documentCount: number;
   folderCount: number;
   blobCount: number;
+  assetCount?: number;
   versionCount: number;
 }
 
 export async function exportWorkspaceBackup(): Promise<{ blob: Blob; manifest: BackupManifest }> {
   const zip = new JSZip();
-  const [documents, folders, versions, blobKeys] = await Promise.all([
+  const db = await getDB();
+  const [documents, folders, versions, blobKeys, assets] = await Promise.all([
     listDocuments(),
     listFolders(),
     listAllVersions(),
     getAllBlobKeys(),
+    db.getAll('assets'),
   ]);
 
   const savedBlobKeys: string[] = [];
@@ -43,6 +46,13 @@ export async function exportWorkspaceBackup(): Promise<{ blob: Blob; manifest: B
     }
   }
 
+  const assetsFolder = zip.folder('assets');
+  if (assetsFolder) {
+    for (const asset of assets) {
+      assetsFolder.file(asset.hash, asset.dataUrl);
+    }
+  }
+
   const manifest: BackupManifest = {
     app: 'nabin-workspace',
     version: 1,
@@ -50,6 +60,7 @@ export async function exportWorkspaceBackup(): Promise<{ blob: Blob; manifest: B
     documentCount: documents.length,
     folderCount: folders.length,
     blobCount: savedBlobKeys.length,
+    assetCount: assets.length,
     versionCount: versions.length,
   };
 
@@ -112,6 +123,25 @@ export async function restoreWorkspaceBackup(file: File): Promise<{
   }
 
   const db = await getDB();
+  // Restore deduplicated assets before versions so asset://<hash> refs resolve immediately
+  const assetEntries = Object.keys(zip.files).filter((k) => k.startsWith('assets/') && !zip.files[k].dir);
+  if (assetEntries.length > 0) {
+    const assetTx = db.transaction('assets', 'readwrite');
+    for (const path of assetEntries) {
+      const hash = path.slice('assets/'.length);
+      const dataUrl = await zip.files[path].async('text');
+      if (hash && dataUrl) {
+        await assetTx.objectStore('assets').put({
+          hash,
+          dataUrl,
+          sizeBytes: Math.round((dataUrl.length * 3) / 4),
+          createdAt: Date.now(),
+        });
+      }
+    }
+    await assetTx.done;
+  }
+
   const tx = db.transaction('versions', 'readwrite');
   for (const v of versions) {
     await tx.objectStore('versions').put(v);
