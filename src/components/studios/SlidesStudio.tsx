@@ -682,7 +682,7 @@ export const SlidesStudio: React.FC<SlidesStudioProps> = ({
               setPresenting(true);
             }}
             aria-label="Present slides"
-            className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+            className="flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 text-xs font-medium transition-colors hover:bg-slate-50 active:scale-95 dark:border-slate-700 dark:hover:bg-slate-800"
           >
             <Play className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Present</span>
@@ -690,7 +690,7 @@ export const SlidesStudio: React.FC<SlidesStudioProps> = ({
           <button
             type="button"
             onClick={() => setExportSheetOpen(true)}
-            className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700 whitespace-nowrap"
+            className="flex min-h-[40px] items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-amber-700 active:scale-95 whitespace-nowrap"
           >
             <Download className="h-4 w-4" />
             <span>Export</span>

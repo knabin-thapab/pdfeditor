@@ -172,9 +172,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }}
       />
 
+      <div className="mb-1">
+        <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
+          Settings &amp; Storage
+        </h2>
+        <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+          Manage appearance, device storage, backups, and automatic Trash cleanup.
+        </p>
+      </div>
+
       {/* Appearance */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#161B22]">
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Appearance</h2>
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:border-slate-800 dark:bg-[#161B22]">
+        <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">Appearance</h3>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
           Choose light or dark interface contrast for comfortable reading.
         </p>
@@ -247,7 +256,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               disabled={busy === 'persist'}
               onClick={() => void handleRequestPersist()}
-              className="flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              className="flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 active:scale-[0.98] disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
             >
               <ShieldCheck className="h-4 w-4" />
               <span>Request Persistent Storage</span>
@@ -257,7 +266,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="button"
             disabled={busy === 'cleanup'}
             onClick={() => void handleCleanup(false)}
-            className="flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            className="flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 active:scale-[0.98] disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
           >
             <Trash2 className="h-4 w-4" />
             <span>{busy === 'cleanup' ? 'Cleaning...' : 'Free Up Cache & Unused Files'}</span>
@@ -267,7 +276,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               disabled={busy === 'ocr-clean'}
               onClick={() => void handleCleanup(true)}
-              className="flex min-h-[42px] items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-60 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+              className="flex min-h-[44px] items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-medium text-amber-900 transition-colors hover:bg-amber-100 active:scale-[0.98] disabled:opacity-60 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
             >
               <span>{busy === 'ocr-clean' ? 'Clearing...' : `Clear OCR Cache (${formatBytes(report.ocrCacheBytes)})`}</span>
             </button>
@@ -433,12 +442,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* Cloud privacy notice */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#161B22]">
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          Privacy & Data Safety
-        </h2>
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:border-slate-800 dark:bg-[#161B22]">
+        <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+          Privacy &amp; Data Safety
+        </h3>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-          Nabin Workspace operates completely locally. Your uploaded PDFs, Word documents, presentations, and images stay on this device and are never uploaded to any external server.
+          Nabin Workspace is local-first by default: PDFs, Slides, Images, and private Word documents stay on this device. Only Word documents where you explicitly create a Share link sync through Liveblocks (with View-only or Edit permissions enforced on the server).
         </p>
       </section>
     </div>

@@ -22,45 +22,53 @@ export const SaveStatusIndicator: React.FC<SaveStatusIndicatorProps> = ({
 }) => {
   const config: Record<
     SaveStatus,
-    { label: string; icon: React.ReactNode; cls: string }
+    { label: string; shortLabel: string; icon: React.ReactNode; cls: string }
   > = {
     idle: {
       label: 'Ready',
+      shortLabel: 'Ready',
       icon: <Check className="h-3.5 w-3.5 shrink-0" />,
       cls: 'text-slate-500 dark:text-slate-400',
     },
     saving: {
       label: 'Saving...',
+      shortLabel: 'Saving',
       icon: <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />,
       cls: 'text-blue-700 dark:text-blue-400',
     },
     saved: {
       label: 'Saved locally',
+      shortLabel: 'Saved',
       icon: <Check className="h-3.5 w-3.5 shrink-0" />,
       cls: 'text-emerald-700 dark:text-emerald-400',
     },
     offline_saved: {
       label: 'Offline — changes saved',
+      shortLabel: 'Offline',
       icon: <CloudOff className="h-3.5 w-3.5 shrink-0" />,
       cls: 'text-amber-700 dark:text-amber-400',
     },
     waiting_sync: {
       label: 'Waiting to sync',
+      shortLabel: 'Syncing',
       icon: <RefreshCw className="h-3.5 w-3.5 shrink-0" />,
       cls: 'text-slate-600 dark:text-slate-300',
     },
     sync_complete: {
       label: 'Sync complete',
+      shortLabel: 'Synced',
       icon: <Check className="h-3.5 w-3.5 shrink-0" />,
       cls: 'text-emerald-700 dark:text-emerald-400',
     },
     storage_warning: {
       label: 'Storage warning',
+      shortLabel: 'Storage',
       icon: <AlertTriangle className="h-3.5 w-3.5 shrink-0" />,
       cls: 'text-amber-700 dark:text-amber-400',
     },
     error: {
       label: 'Save failed',
+      shortLabel: 'Error',
       icon: <XCircle className="h-3.5 w-3.5 shrink-0" />,
       cls: 'text-red-700 dark:text-red-400',
     },
@@ -70,11 +78,12 @@ export const SaveStatusIndicator: React.FC<SaveStatusIndicatorProps> = ({
 
   return (
     <div
-      className={`flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${current.cls}`}
+      className={`flex items-center gap-1 text-[11px] font-medium whitespace-nowrap shrink-0 sm:text-xs ${current.cls}`}
       title={errorMessage || current.label}
       aria-live="polite"
     >
       {current.icon}
+      <span className="sm:hidden">{current.shortLabel}</span>
       <span className="hidden sm:inline">{current.label}</span>
       {status === 'error' && onRetry && (
         <button

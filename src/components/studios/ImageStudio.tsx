@@ -199,7 +199,7 @@ export const ImageStudio: React.FC<ImageStudioProps> = ({
           <button
             type="button"
             onClick={() => setExportSheetOpen(true)}
-            className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 whitespace-nowrap"
+            className="flex min-h-[40px] items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-800 active:scale-95 whitespace-nowrap"
           >
             <Download className="h-4 w-4" />
             <span>{building ? 'Building...' : 'Export'}</span>
@@ -392,32 +392,32 @@ export const ImageStudio: React.FC<ImageStudioProps> = ({
                   </label>
 
                   <div className="flex items-center justify-between gap-1 pt-1">
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         disabled={idx === 0}
                         onClick={() => moveItem(idx, -1)}
                         aria-label="Move earlier"
-                        className="flex h-8 w-8 items-center justify-center rounded border border-slate-200 disabled:opacity-30 dark:border-slate-700"
+                        className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 transition-colors hover:bg-slate-50 active:scale-95 disabled:opacity-30 dark:border-slate-700 dark:hover:bg-slate-800 sm:h-9 sm:w-9"
                       >
-                        <ArrowLeft className="h-3.5 w-3.5" />
+                        <ArrowLeft className="h-4 w-4" />
                       </button>
                       <button
                         type="button"
                         disabled={idx >= state.items.length - 1}
                         onClick={() => moveItem(idx, 1)}
                         aria-label="Move later"
-                        className="flex h-8 w-8 items-center justify-center rounded border border-slate-200 disabled:opacity-30 dark:border-slate-700"
+                        className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 transition-colors hover:bg-slate-50 active:scale-95 disabled:opacity-30 dark:border-slate-700 dark:hover:bg-slate-800 sm:h-9 sm:w-9"
                       >
-                        <ArrowRight className="h-3.5 w-3.5" />
+                        <ArrowRight className="h-4 w-4" />
                       </button>
                       <button
                         type="button"
                         onClick={() => updateItem(item.id, { rotation: (item.rotation + 90) % 360 })}
                         aria-label="Rotate 90 degrees"
-                        className="flex h-8 w-8 items-center justify-center rounded border border-slate-200 dark:border-slate-700"
+                        className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 transition-colors hover:bg-slate-50 active:scale-95 dark:border-slate-700 dark:hover:bg-slate-800 sm:h-9 sm:w-9"
                       >
-                        <RotateCw className="h-3.5 w-3.5" />
+                        <RotateCw className="h-4 w-4" />
                       </button>
                     </div>
                     <button
@@ -426,9 +426,9 @@ export const ImageStudio: React.FC<ImageStudioProps> = ({
                         setState((p) => ({ ...p, items: p.items.filter((x) => x.id !== item.id) }))
                       }
                       aria-label="Remove image"
-                      className="flex h-8 w-8 items-center justify-center rounded border border-red-200 text-red-600 dark:border-red-900"
+                      className="flex h-10 w-10 items-center justify-center rounded-lg border border-red-200 text-red-600 transition-colors hover:bg-red-50 active:scale-95 dark:border-red-900 dark:hover:bg-red-950/40 sm:h-9 sm:w-9"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="h-4 w-4" />
                     </button>
                   </div>
                 </div>

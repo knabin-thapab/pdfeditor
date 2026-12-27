@@ -108,6 +108,15 @@ export interface PdfDocState {
   coverPage?: CoverPageData;
 }
 
+export interface WordCollabMeta {
+  enabled: boolean;
+  roomId: string;
+  version: number;
+  expiresAt: number;
+  viewToken: string;
+  editToken: string;
+}
+
 export interface WordDocState {
   html: string;
   fontFamily: string;
@@ -119,6 +128,7 @@ export interface WordDocState {
   showPageNumbers: boolean;
   pageSize: 'A4' | 'Letter';
   coverPage?: CoverPageData;
+  collab?: WordCollabMeta;
 }
 
 export interface SlideElement {

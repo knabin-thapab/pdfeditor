@@ -1,6 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
+import Collaboration from '@tiptap/extension-collaboration';
 import TextAlign from '@tiptap/extension-text-align';
 import Highlight from '@tiptap/extension-highlight';
 import Image from '@tiptap/extension-image';
@@ -22,6 +23,7 @@ import {
   ChevronLeft,
   Columns3,
   Download,
+  Eye,
   FilePlus2,
   FileUp,
   Heading1,
@@ -36,24 +38,35 @@ import {
   Printer,
   Redo2,
   Rows3,
+  Share2,
   SlidersHorizontal,
   Strikethrough,
   Table2,
   Trash2,
   Underline as UnderlineIcon,
   Undo2,
+  Users,
+  WifiOff,
 } from 'lucide-react';
-import type { CoverPageData, DocumentRecord, WordDocState } from '../../types';
+import type { CoverPageData, DocumentRecord, WordCollabMeta, WordDocState } from '../../types';
 import { saveDocument, saveVersionSnapshot } from '../../lib/db';
 import { exportWordToDocx, importDocxToHtml } from '../../lib/docxEngine';
 import { PageBreakNode } from '../../lib/wordPageBreak';
 import { FontSize } from '../../lib/wordFontSize';
 import { downloadBlob, formatBytes, processImageFile, sanitizeFileName } from '../../lib/utils';
+import {
+  createLiveblocksYjsConnection,
+  getSavedDisplayName,
+  type CollabSessionInfo,
+  type CollabSyncStatus,
+  type LiveblocksYjsConnection,
+} from '../../lib/collabClient';
 import { useAutosave } from '../../hooks/useAutosave';
 import { SaveStatusIndicator } from '../ui/SaveStatusIndicator';
 import { Modal } from '../ui/Modal';
 import { PageThumbnailDrawer, type DrawerPageItem } from '../ui/PageThumbnailDrawer';
 import { CoverPageEditor, CoverPagePreview } from '../CoverPageEditor';
+import { WordShareModal } from '../WordShareModal';
 
 const PAGE_BREAK_MARKER = '<div data-page-break="true"></div>';
 
@@ -91,6 +104,7 @@ function extractPageSnippet(pageHtml: string): string {
 
 interface WordStudioProps {
   doc: DocumentRecord;
+  collabSession?: CollabSessionInfo;
   onBack: () => void;
   onDocUpdated: (next: DocumentRecord) => void;
   onNotify: (msg: string, type?: 'info' | 'success' | 'error') => void;
@@ -106,12 +120,161 @@ const FONT_FAMILIES = [
 
 export const WordStudio: React.FC<WordStudioProps> = ({
   doc,
+  collabSession,
+  onBack,
+  onDocUpdated,
+  onNotify,
+}) => {
+  const isSharedGuest = Boolean(collabSession && collabSession.mode === 'shared');
+  const [ownerCollab, setOwnerCollab] = useState<WordCollabMeta | undefined>(
+    () => (doc.state as WordDocState | undefined)?.collab
+  );
+  const [shareOpen, setShareOpen] = useState(false);
+  const [collabConn, setCollabConn] = useState<LiveblocksYjsConnection | null>(null);
+  const [collabStatus, setCollabStatus] = useState<CollabSyncStatus>('offline');
+  const [collabError, setCollabError] = useState<string | null>(null);
+  const [onlineCount, setOnlineCount] = useState(1);
+
+  const activeSession = useMemo<CollabSessionInfo | null>(() => {
+    if (collabSession) return collabSession;
+    if (ownerCollab?.enabled && ownerCollab.roomId && ownerCollab.editToken) {
+      return {
+        mode: 'owner',
+        docId: doc.id,
+        docTitle: doc.title,
+        roomId: ownerCollab.roomId,
+        role: 'editor',
+        token: ownerCollab.editToken,
+        version: ownerCollab.version,
+        expiresAt: ownerCollab.expiresAt,
+        displayName: getSavedDisplayName(),
+      };
+    }
+    return null;
+  }, [collabSession, doc.id, doc.title, ownerCollab]);
+
+  const activeRoomId = activeSession?.roomId ?? null;
+  const activeToken = activeSession?.token ?? null;
+  const activeDisplayName = activeSession?.displayName ?? 'Guest';
+
+  useEffect(() => {
+    if (!activeRoomId || !activeToken) {
+      setCollabConn(null);
+      setCollabStatus('offline');
+      setCollabError(null);
+      setOnlineCount(1);
+      return;
+    }
+
+    setCollabError(null);
+    const conn = createLiveblocksYjsConnection({
+      roomId: activeRoomId,
+      token: activeToken,
+      displayName: activeDisplayName,
+      onStatusChange: (status, msg) => {
+        setCollabStatus(status);
+        setCollabError(status === 'error' ? msg || 'Sync error' : null);
+      },
+      onOnlineCount: setOnlineCount,
+    });
+    setCollabConn(conn);
+
+    return () => {
+      conn.destroy();
+      setCollabConn((prev) => (prev === conn ? null : prev));
+    };
+  }, [activeDisplayName, activeRoomId, activeToken]);
+
+  const handleCollabUpdated = (next: WordCollabMeta) => {
+    setOwnerCollab(next);
+    if (!isSharedGuest) {
+      const currentState = (doc.state as WordDocState) || {
+        html: '<p></p>',
+        fontFamily: 'DM Sans, sans-serif',
+        fontSize: 12,
+        lineSpacing: 1.5,
+        margins: { top: 20, right: 20, bottom: 20, left: 20 },
+        headerText: '',
+        footerText: '',
+        showPageNumbers: true,
+        pageSize: 'A4',
+      };
+      const updatedDoc: DocumentRecord = {
+        ...doc,
+        state: { ...currentState, collab: next },
+        updatedAt: Date.now(),
+      };
+      void saveDocument(updatedDoc).then(onDocUpdated).catch(() => undefined);
+    }
+  };
+
+  const editorKey = activeSession && collabConn
+    ? `collab:${activeSession.roomId}:${activeSession.role}`
+    : activeSession
+      ? `collab-init:${activeSession.roomId}`
+      : `local:${doc.id}`;
+
+  return (
+    <>
+      <WordStudioInner
+        key={editorKey}
+        doc={doc}
+        activeSession={activeSession}
+        collabConn={collabConn}
+        collabStatus={collabStatus}
+        collabError={collabError}
+        onlineCount={onlineCount}
+        isSharedGuest={isSharedGuest}
+        ownerCollab={ownerCollab}
+        onOpenShare={() => setShareOpen(true)}
+        onBack={onBack}
+        onDocUpdated={onDocUpdated}
+        onNotify={onNotify}
+      />
+
+      <WordShareModal
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        docId={doc.id}
+        docTitle={doc.title}
+        collab={ownerCollab}
+        isSharedGuest={isSharedGuest}
+        onCollabUpdated={handleCollabUpdated}
+        onNotify={onNotify}
+      />
+    </>
+  );
+};
+
+interface WordStudioInnerProps extends Omit<WordStudioProps, 'collabSession'> {
+  activeSession: CollabSessionInfo | null;
+  collabConn: LiveblocksYjsConnection | null;
+  collabStatus: CollabSyncStatus;
+  collabError: string | null;
+  onlineCount: number;
+  isSharedGuest: boolean;
+  ownerCollab?: WordCollabMeta;
+  onOpenShare: () => void;
+}
+
+const WordStudioInner: React.FC<WordStudioInnerProps> = ({
+  doc,
+  activeSession,
+  collabConn,
+  collabStatus,
+  collabError,
+  onlineCount,
+  isSharedGuest,
+  ownerCollab,
+  onOpenShare,
   onBack,
   onDocUpdated,
   onNotify,
 }) => {
   const initialState: WordDocState = (doc.state as WordDocState) || {
-    html: '<h1>Untitled Document</h1><p>Start writing here. Changes save automatically to your device.</p>',
+    html: isSharedGuest
+      ? '<p></p>'
+      : '<h1>Untitled Document</h1><p>Start writing here. Changes save automatically to your device.</p>',
     fontFamily: 'DM Sans, sans-serif',
     fontSize: 12,
     lineSpacing: 1.5,
@@ -121,6 +284,9 @@ export const WordStudio: React.FC<WordStudioProps> = ({
     showPageNumbers: true,
     pageSize: 'A4',
   };
+
+  const isReadOnly = activeSession?.role === 'viewer';
+  const isCollab = Boolean(activeSession && collabConn);
 
   const [state, setState] = useState<WordDocState>(initialState);
   const [title, setTitle] = useState(doc.title);
@@ -135,12 +301,21 @@ export const WordStudio: React.FC<WordStudioProps> = ({
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   const bodySheetRef = useRef<HTMLDivElement>(null);
   const savedSelRef = useRef<{ from: number; to: number } | null>(null);
+  const seededOnceRef = useRef(false);
 
   const extensions = useMemo(
     () => [
       StarterKit.configure({
         heading: { levels: [1, 2, 3] },
+        ...(collabConn ? { undoRedo: false } : {}),
       }),
+      ...(collabConn
+        ? [
+            Collaboration.configure({
+              document: collabConn.ydoc,
+            }),
+          ]
+        : []),
       TextStyle,
       FontSize,
       Color,
@@ -154,12 +329,13 @@ export const WordStudio: React.FC<WordStudioProps> = ({
       TableCell,
       PageBreakNode,
     ],
-    []
+    [collabConn]
   );
 
   const editor = useEditor({
     extensions,
-    content: initialState.html,
+    editable: !isReadOnly,
+    ...(collabConn ? {} : { content: initialState.html }),
     editorProps: {
       attributes: {
         class: 'nabin-prose',
@@ -174,6 +350,57 @@ export const WordStudio: React.FC<WordStudioProps> = ({
     },
   });
 
+  // Enforce editable flag whenever role changes
+  useEffect(() => {
+    if (editor) {
+      editor.setEditable(!isReadOnly);
+    }
+  }, [editor, isReadOnly]);
+
+  // Seed owner's existing local HTML into an empty Yjs room once (never overwrite remote/shared docs)
+  useEffect(() => {
+    if (!collabConn || !editor || isSharedGuest || isReadOnly || seededOnceRef.current) return;
+    let cancelled = false;
+    const seed = async () => {
+      await collabConn.idbReady;
+      // Give Liveblocks a short window to deliver remote state when online
+      if (navigator.onLine && !collabConn.getRemoteSynced()) {
+        await new Promise<void>((resolve) => {
+          const t = window.setTimeout(resolve, 1400);
+          const check = window.setInterval(() => {
+            if (collabConn.getRemoteSynced() || cancelled) {
+              window.clearTimeout(t);
+              window.clearInterval(check);
+              resolve();
+            }
+          }, 120);
+        });
+      }
+      if (cancelled || seededOnceRef.current) return;
+      const meta = collabConn.ydoc.getMap('nabin_meta');
+      if (meta.get('seeded')) {
+        seededOnceRef.current = true;
+        return;
+      }
+      if (editor.isEmpty && initialState.html && initialState.html.replace(/<[^>]+>/g, '').trim()) {
+        collabConn.ydoc.transact(() => {
+          meta.set('seeded', true);
+        });
+        editor.commands.setContent(initialState.html);
+        seededOnceRef.current = true;
+      } else if (!editor.isEmpty) {
+        collabConn.ydoc.transact(() => {
+          meta.set('seeded', true);
+        });
+        seededOnceRef.current = true;
+      }
+    };
+    void seed();
+    return () => {
+      cancelled = true;
+    };
+  }, [collabConn, editor, initialState.html, isReadOnly, isSharedGuest]);
+
   const keepSelectionChain = () => {
     if (!editor) return null;
     const saved = savedSelRef.current;
@@ -187,10 +414,14 @@ export const WordStudio: React.FC<WordStudioProps> = ({
   const autosave = useAutosave<{ state: WordDocState; title: string }>({
     value: { state, title },
     onSave: async (payload) => {
+      if (isSharedGuest || isReadOnly) return;
       const updated: DocumentRecord = {
         ...doc,
         title: payload.title.trim() || 'Untitled Document',
-        state: payload.state,
+        state: {
+          ...payload.state,
+          ...(ownerCollab ? { collab: ownerCollab } : {}),
+        },
         updatedAt: Date.now(),
         hasLocalChanges: true,
       };
@@ -198,6 +429,7 @@ export const WordStudio: React.FC<WordStudioProps> = ({
       onDocUpdated(saved);
     },
     onAutoSnapshot: async (payload) => {
+      if (isSharedGuest || isReadOnly) return;
       await saveVersionSnapshot(doc.id, payload.state, 'Auto snapshot', true);
     },
   });
@@ -423,17 +655,57 @@ export const WordStudio: React.FC<WordStudioProps> = ({
             <input
               type="text"
               value={title}
+              readOnly={isReadOnly || isSharedGuest}
               onChange={(e) => setTitle(e.target.value)}
               aria-label="Document title"
               className="w-full truncate rounded bg-transparent px-1 text-sm font-semibold text-slate-900 focus:bg-slate-100 focus:outline-none dark:text-slate-100 dark:focus:bg-slate-800"
             />
             <div className="flex items-center gap-2 px-1">
-              <SaveStatusIndicator
-                status={autosave.status}
-                errorMessage={autosave.errorMessage}
-                onRetry={() => void autosave.saveNow()}
-              />
-              {doc.sizeBytes > 0 && (
+              {!isSharedGuest && (
+                <SaveStatusIndicator
+                  status={autosave.status}
+                  errorMessage={autosave.errorMessage}
+                  onRetry={() => void autosave.saveNow()}
+                />
+              )}
+              {isCollab && (
+                <span
+                  title={collabError || undefined}
+                  className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
+                    isReadOnly
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : collabStatus === 'synced'
+                        ? 'text-emerald-700 dark:text-emerald-300'
+                        : collabStatus === 'error'
+                          ? 'text-red-600 dark:text-red-400'
+                          : collabStatus === 'offline'
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : 'text-blue-700 dark:text-blue-300'
+                  }`}
+                >
+                  {isReadOnly ? (
+                    <>
+                      <Eye className="h-3 w-3" />
+                      <span>View only</span>
+                    </>
+                  ) : collabStatus === 'offline' ? (
+                    <>
+                      <WifiOff className="h-3 w-3" />
+                      <span>Offline · sync later</span>
+                    </>
+                  ) : collabStatus === 'error' ? (
+                    <span>Sync error</span>
+                  ) : collabStatus === 'synced' ? (
+                    <>
+                      <Users className="h-3 w-3" />
+                      <span>Live · {onlineCount}</span>
+                    </>
+                  ) : (
+                    <span>Syncing...</span>
+                  )}
+                </span>
+              )}
+              {!isCollab && doc.sizeBytes > 0 && (
                 <span className="text-[11px] text-slate-400 tabular-nums">
                   {formatBytes(doc.sizeBytes)}
                 </span>
@@ -445,22 +717,38 @@ export const WordStudio: React.FC<WordStudioProps> = ({
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={() => setCoverOpen(true)}
-            title="Cover Page Editor"
-            aria-label={hasCover ? 'Edit Cover' : 'Cover'}
-            className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              hasCover
-                ? 'border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
+            onClick={onOpenShare}
+            title="Share link"
+            aria-label="Share link"
+            className={`flex h-10 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors active:scale-95 whitespace-nowrap ${
+              isCollab
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
                 : 'border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
             }`}
           >
-            <BookOpen className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{hasCover ? 'Edit Cover' : 'Cover'}</span>
+            <Share2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Share</span>
           </button>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={() => setCoverOpen(true)}
+              title="Cover Page Editor"
+              aria-label={hasCover ? 'Edit Cover' : 'Cover'}
+              className={`flex h-10 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors active:scale-95 whitespace-nowrap ${
+                hasCover
+                  ? 'border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
+                  : 'border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{hasCover ? 'Edit Cover' : 'Cover'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setExportSheetOpen(true)}
-            className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+            className="flex min-h-[40px] items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 active:scale-95 whitespace-nowrap"
           >
             <Download className="h-4 w-4" />
             <span>Export</span>
@@ -469,7 +757,7 @@ export const WordStudio: React.FC<WordStudioProps> = ({
       </header>
 
       {/* Quota recovery banner (keeps work safe in memory if browser storage fills up) */}
-      {autosave.quotaExceeded && (
+      {autosave.quotaExceeded && !isSharedGuest && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
           <span className="min-w-0 truncate">
             Storage full — your edits are kept in memory. Export DOCX now to avoid losing work.
@@ -484,7 +772,16 @@ export const WordStudio: React.FC<WordStudioProps> = ({
         </div>
       )}
 
+      {/* Read-only notice for viewers */}
+      {isReadOnly && (
+        <div className="flex shrink-0 items-center justify-center gap-2 border-b border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
+          <Eye className="h-3.5 w-3.5" />
+          <span>View-only link — editing is blocked on the Liveblocks server.</span>
+        </div>
+      )}
+
       {/* Rich-Text Formatting Toolbar */}
+      {!isReadOnly && (
       <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-200 bg-white px-2 py-1.5 dark:border-slate-800 dark:bg-[#131720] md:justify-center">
         <button
           type="button"
@@ -788,6 +1085,7 @@ export const WordStudio: React.FC<WordStudioProps> = ({
           <SlidersHorizontal className="h-4 w-4" />
         </button>
       </div>
+      )}
 
       {/* Table Context Bar */}
       {isInTable && (
@@ -870,22 +1168,25 @@ export const WordStudio: React.FC<WordStudioProps> = ({
           </div>
         </div>
 
-        <div className="mx-auto mt-4 flex justify-center print:hidden" style={{ maxWidth: `${pageWidthPx}px` }}>
-          <button
-            type="button"
-            onClick={() => {
-              editor?.chain().focus('end').insertPageBreak().run();
-              onNotify('New page added at bottom of document.', 'success');
-            }}
-            className="flex min-h-[42px] items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-white/80 px-4 py-2 text-xs font-medium text-slate-700 hover:border-blue-500 hover:text-blue-700 active:scale-95 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-300"
-          >
-            <FilePlus2 className="h-4 w-4" />
-            <span>Add New Page</span>
-          </button>
-        </div>
+        {!isReadOnly && (
+          <div className="mx-auto mt-4 flex justify-center print:hidden" style={{ maxWidth: `${pageWidthPx}px` }}>
+            <button
+              type="button"
+              onClick={() => {
+                editor?.chain().focus('end').insertPageBreak().run();
+                onNotify('New page added at bottom of document.', 'success');
+              }}
+              className="flex min-h-[42px] items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-white/80 px-4 py-2 text-xs font-medium text-slate-700 hover:border-blue-500 hover:text-blue-700 active:scale-95 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-300"
+            >
+              <FilePlus2 className="h-4 w-4" />
+              <span>Add New Page</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Mobile Contextual Keyboard Toolbar — stays anchored above Android/iOS virtual keyboards */}
+      {!isReadOnly && (
       <div
         className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-slate-200 bg-white px-2 py-1 pb-safe shadow-[0_-2px_10px_rgba(15,23,42,0.06)] dark:border-slate-800 dark:bg-[#131720] md:hidden print:hidden"
         aria-label="Quick formatting toolbar"
@@ -987,6 +1288,7 @@ export const WordStudio: React.FC<WordStudioProps> = ({
           <ChevronDown className="h-5 w-5" />
         </button>
       </div>
+      )}
 
       {/* Quiet Footer Info (Desktop) */}
       <footer className="hidden h-9 shrink-0 items-center justify-between border-t border-slate-200 bg-white px-4 text-xs text-slate-500 dark:border-slate-800 dark:bg-[#131720] dark:text-slate-400 md:flex print:hidden">
@@ -1175,37 +1477,41 @@ export const WordStudio: React.FC<WordStudioProps> = ({
             <span className="text-xs text-slate-500">.pdf</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setExportSheetOpen(false);
-              void handleSaveCheckpoint();
-            }}
-            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-900 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
-          >
-            <span className="flex items-center gap-2.5">
-              <History className="h-4 w-4" />
-              <span>Save Version Checkpoint</span>
-            </span>
-            <span className="text-xs text-slate-500">Local</span>
-          </button>
-
-          <div className="border-t border-slate-200 pt-2.5 dark:border-slate-700">
+          {!isReadOnly && !isSharedGuest && (
             <button
               type="button"
               onClick={() => {
                 setExportSheetOpen(false);
-                docxInputRef.current?.click();
+                void handleSaveCheckpoint();
               }}
-              className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-dashed border-slate-300 px-4 py-3 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-900 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
             >
               <span className="flex items-center gap-2.5">
-                <FileUp className="h-4 w-4" />
-                <span>Import DOCX</span>
+                <History className="h-4 w-4" />
+                <span>Save Version Checkpoint</span>
               </span>
-              <span className="text-xs text-slate-500">Replace doc</span>
+              <span className="text-xs text-slate-500">Local</span>
             </button>
-          </div>
+          )}
+
+          {!isReadOnly && (
+            <div className="border-t border-slate-200 pt-2.5 dark:border-slate-700">
+              <button
+                type="button"
+                onClick={() => {
+                  setExportSheetOpen(false);
+                  docxInputRef.current?.click();
+                }}
+                className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-dashed border-slate-300 px-4 py-3 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <span className="flex items-center gap-2.5">
+                  <FileUp className="h-4 w-4" />
+                  <span>Import DOCX</span>
+                </span>
+                <span className="text-xs text-slate-500">Replace doc</span>
+              </button>
+            </div>
+          )}
         </div>
       </Modal>
     </div>

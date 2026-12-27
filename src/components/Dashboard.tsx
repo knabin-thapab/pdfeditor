@@ -104,6 +104,74 @@ function docTypeIcon(type: DocumentType, className = 'h-5 w-5') {
   return <FileImage className={className} />;
 }
 
+/**
+ * Clean miniature document preview rendered when no bitmap thumbnail exists yet.
+ * Gives Word, Slides, PDF, and Image cards an authentic, tactile library feel.
+ */
+function DocumentMiniPreview({ type }: { type: DocumentType }) {
+  if (type === 'word') {
+    return (
+      <div className="flex h-[108px] w-[82px] flex-col gap-1.5 rounded-sm border border-slate-200 bg-white p-2.5 shadow-sm transition-transform duration-200 group-hover:-translate-y-0.5 dark:border-slate-700 dark:bg-slate-800">
+        <div className="h-2 w-10 rounded-[2px] bg-blue-600/80 dark:bg-blue-400/80" />
+        <div className="mt-0.5 h-1.5 w-full rounded-[1px] bg-slate-200 dark:bg-slate-600" />
+        <div className="h-1.5 w-11/12 rounded-[1px] bg-slate-200 dark:bg-slate-600" />
+        <div className="h-1.5 w-9/12 rounded-[1px] bg-slate-200 dark:bg-slate-600" />
+        <div className="mt-1 h-1.5 w-full rounded-[1px] bg-slate-100 dark:bg-slate-700" />
+        <div className="h-1.5 w-10/12 rounded-[1px] bg-slate-100 dark:bg-slate-700" />
+        <div className="mt-auto flex items-center justify-between pt-1">
+          <span className="text-[8px] font-semibold tracking-wide text-blue-700 dark:text-blue-300">
+            DOC
+          </span>
+          <div className="h-1 w-4 rounded-[1px] bg-slate-200 dark:bg-slate-600" />
+        </div>
+      </div>
+    );
+  }
+  if (type === 'slides') {
+    return (
+      <div className="flex h-[82px] w-[142px] flex-col justify-between rounded-sm border border-slate-200 bg-white p-3 shadow-sm transition-transform duration-200 group-hover:-translate-y-0.5 dark:border-slate-700 dark:bg-slate-800">
+        <div className="flex items-start justify-between gap-2">
+          <div className="space-y-1.5">
+            <div className="h-2 w-16 rounded-[2px] bg-amber-500/85 dark:bg-amber-400/85" />
+            <div className="h-1.5 w-12 rounded-[1px] bg-slate-200 dark:bg-slate-600" />
+          </div>
+          <div className="h-7 w-7 rounded-[3px] bg-amber-50 dark:bg-amber-950/60" />
+        </div>
+        <div className="flex items-center justify-between">
+          <div className="h-1 w-14 rounded-[1px] bg-slate-100 dark:bg-slate-700" />
+          <span className="text-[8px] font-semibold tracking-wide text-amber-700 dark:text-amber-300">
+            16:9
+          </span>
+        </div>
+      </div>
+    );
+  }
+  if (type === 'pdf') {
+    return (
+      <div className="flex h-[108px] w-[82px] flex-col gap-1.5 rounded-sm border border-slate-200 bg-white p-2.5 shadow-sm transition-transform duration-200 group-hover:-translate-y-0.5 dark:border-slate-700 dark:bg-slate-800">
+        <div className="flex items-center justify-between">
+          <div className="h-2 w-8 rounded-[2px] bg-red-600/80 dark:bg-red-400/80" />
+          <span className="text-[8px] font-semibold text-red-700 dark:text-red-300">PDF</span>
+        </div>
+        <div className="mt-1 h-8 w-full rounded-[2px] bg-slate-100 dark:bg-slate-700/80" />
+        <div className="h-1.5 w-full rounded-[1px] bg-slate-200 dark:bg-slate-600" />
+        <div className="h-1.5 w-8/12 rounded-[1px] bg-slate-200 dark:bg-slate-600" />
+      </div>
+    );
+  }
+  return (
+    <div className="relative h-[90px] w-[108px] transition-transform duration-200 group-hover:-translate-y-0.5">
+      <div className="absolute left-2 top-0 h-[76px] w-[92px] -rotate-3 rounded-sm border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-700/70" />
+      <div className="absolute left-1 top-2 flex h-[76px] w-[94px] rotate-1 flex-col items-center justify-center rounded-sm border border-slate-200 bg-white shadow-sm dark:border-slate-600 dark:bg-slate-800">
+        <FileImage className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
+        <span className="mt-1 text-[8px] font-semibold tracking-wide text-emerald-700 dark:text-emerald-300">
+          IMAGES
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export const Dashboard: React.FC<DashboardProps> = ({
   documents,
   folders,
@@ -612,42 +680,70 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <button
                     type="button"
                     onClick={onCreateWord}
-                    className="flex min-h-[76px] flex-col items-start justify-between rounded-xl border border-slate-200 bg-white p-4 text-left transition-colors hover:border-blue-400 dark:border-slate-800 dark:bg-[#161B22] dark:hover:border-blue-600"
+                    className="group flex min-h-[86px] flex-col items-start justify-between rounded-xl border border-slate-200 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 hover:border-blue-400 hover:shadow-sm active:scale-[0.98] dark:border-slate-800 dark:bg-[#161B22] dark:hover:border-blue-500"
                   >
-                    <FilePlus2 className="h-5 w-5 text-blue-700 dark:text-blue-400" />
-                    <span className="mt-2 text-sm font-medium text-slate-900 dark:text-slate-100">
-                      Blank Document
-                    </span>
+                    <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-50 text-blue-700 transition-colors group-hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300">
+                      <FilePlus2 className="h-4.5 w-4.5" />
+                    </div>
+                    <div className="mt-3">
+                      <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        Word Doc
+                      </span>
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                        Write, share &amp; DOCX
+                      </span>
+                    </div>
                   </button>
                   <button
                     type="button"
                     onClick={() => pdfInputRef.current?.click()}
-                    className="flex min-h-[76px] flex-col items-start justify-between rounded-xl border border-slate-200 bg-white p-4 text-left transition-colors hover:border-red-400 dark:border-slate-800 dark:bg-[#161B22] dark:hover:border-red-600"
+                    className="group flex min-h-[86px] flex-col items-start justify-between rounded-xl border border-slate-200 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 hover:border-red-400 hover:shadow-sm active:scale-[0.98] dark:border-slate-800 dark:bg-[#161B22] dark:hover:border-red-500"
                   >
-                    <FileUp className="h-5 w-5 text-red-700 dark:text-red-400" />
-                    <span className="mt-2 text-sm font-medium text-slate-900 dark:text-slate-100">
-                      Import PDF
-                    </span>
+                    <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-red-50 text-red-700 transition-colors group-hover:bg-red-100 dark:bg-red-950/60 dark:text-red-300">
+                      <FileUp className="h-4.5 w-4.5" />
+                    </div>
+                    <div className="mt-3">
+                      <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        Import PDF
+                      </span>
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                        Edit, sign &amp; OCR
+                      </span>
+                    </div>
                   </button>
                   <button
                     type="button"
                     onClick={onCreateSlides}
-                    className="flex min-h-[76px] flex-col items-start justify-between rounded-xl border border-slate-200 bg-white p-4 text-left transition-colors hover:border-amber-400 dark:border-slate-800 dark:bg-[#161B22] dark:hover:border-amber-600"
+                    className="group flex min-h-[86px] flex-col items-start justify-between rounded-xl border border-slate-200 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 hover:border-amber-400 hover:shadow-sm active:scale-[0.98] dark:border-slate-800 dark:bg-[#161B22] dark:hover:border-amber-500"
                   >
-                    <Presentation className="h-5 w-5 text-amber-700 dark:text-amber-400" />
-                    <span className="mt-2 text-sm font-medium text-slate-900 dark:text-slate-100">
-                      New Presentation
-                    </span>
+                    <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-50 text-amber-700 transition-colors group-hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300">
+                      <Presentation className="h-4.5 w-4.5" />
+                    </div>
+                    <div className="mt-3">
+                      <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        Slides
+                      </span>
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                        16:9 deck &amp; PPTX
+                      </span>
+                    </div>
                   </button>
                   <button
                     type="button"
                     onClick={onCreateImagePdf}
-                    className="flex min-h-[76px] flex-col items-start justify-between rounded-xl border border-slate-200 bg-white p-4 text-left transition-colors hover:border-emerald-400 dark:border-slate-800 dark:bg-[#161B22] dark:hover:border-emerald-600"
+                    className="group flex min-h-[86px] flex-col items-start justify-between rounded-xl border border-slate-200 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 hover:border-emerald-400 hover:shadow-sm active:scale-[0.98] dark:border-slate-800 dark:bg-[#161B22] dark:hover:border-emerald-500"
                   >
-                    <Images className="h-5 w-5 text-emerald-700 dark:text-emerald-400" />
-                    <span className="mt-2 text-sm font-medium text-slate-900 dark:text-slate-100">
-                      Images to PDF
-                    </span>
+                    <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700 transition-colors group-hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300">
+                      <Images className="h-4.5 w-4.5" />
+                    </div>
+                    <div className="mt-3">
+                      <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        Images to PDF
+                      </span>
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                        Combine &amp; compress
+                      </span>
+                    </div>
                   </button>
                 </section>
               )}
@@ -827,25 +923,22 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     {filteredDocs.map((doc) => (
                       <article
                         key={doc.id}
-                        className="group flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white transition-colors hover:border-slate-300 dark:border-slate-800 dark:bg-[#161B22] dark:hover:border-slate-700"
+                        className="group flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 hover:border-slate-300 hover:shadow-sm dark:border-slate-800 dark:bg-[#161B22] dark:hover:border-slate-700"
                       >
                         <button
                           type="button"
                           onClick={() => (doc.deletedAt ? onRestoreDoc(doc.id) : onOpenDocument(doc))}
-                          className="relative flex h-36 w-full items-center justify-center overflow-hidden border-b border-slate-100 bg-slate-50 dark:border-slate-800 dark:bg-slate-900/60"
+                          className="relative flex h-36 w-full items-center justify-center overflow-hidden border-b border-slate-100 bg-slate-50/90 dark:border-slate-800 dark:bg-slate-900/60"
                         >
                           {doc.thumbnailDataUrl ? (
                             <img
                               src={doc.thumbnailDataUrl}
                               alt={`Preview of ${doc.title}`}
-                              className="h-full w-full object-contain p-2"
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-contain p-2 transition-transform duration-200 group-hover:scale-[1.02]"
                             />
                           ) : (
-                            <div
-                              className={`flex h-12 w-12 items-center justify-center rounded-xl ${TYPE_ACCENT[doc.type]}`}
-                            >
-                              {docTypeIcon(doc.type, 'h-6 w-6')}
-                            </div>
+                            <DocumentMiniPreview type={doc.type} />
                           )}
                         </button>
 
@@ -889,7 +982,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                 type="button"
                                 onClick={() => onToggleFavorite(doc.id)}
                                 aria-label={doc.favorite ? 'Remove from favorites' : 'Add to favorites'}
-                                className={`flex h-9 w-9 items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                                className={`flex h-10 w-10 items-center justify-center rounded-lg transition-colors hover:bg-slate-100 active:scale-95 dark:hover:bg-slate-800 ${
                                   doc.favorite
                                     ? 'text-amber-500'
                                     : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
@@ -902,7 +995,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                               type="button"
                               onClick={() => setActionMenuDoc(doc)}
                               aria-label={`More actions for ${doc.title}`}
-                              className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                              className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 active:scale-95 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                             >
                               <MoreVertical className="h-4 w-4" />
                             </button>
@@ -982,9 +1075,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar (64px) */}
+      {/* Mobile Bottom Tab Bar (safe-area friendly so gesture bar never clips labels) */}
       <nav
-        className="mobile-bottom-nav fixed bottom-0 left-0 right-0 z-40 grid h-16 grid-cols-5 items-center border-t border-slate-200 bg-white/95 pb-safe backdrop-blur-md dark:border-slate-800 dark:bg-[#131720]/95 lg:hidden"
+        className="mobile-bottom-nav fixed bottom-0 left-0 right-0 z-40 grid min-h-[64px] grid-cols-5 items-stretch border-t border-slate-200/90 bg-white/95 pt-1 pb-safe backdrop-blur-md dark:border-slate-800 dark:bg-[#131720]/95 lg:hidden"
         aria-label="Bottom navigation"
       >
         {(
@@ -1009,14 +1102,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   if (tab.id === 'folders') onSelectFolder(null);
                 }
               }}
-              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
+              aria-current={active ? 'page' : undefined}
+              className={`relative flex min-h-[48px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors active:scale-95 ${
                 active
                   ? 'text-blue-700 dark:text-blue-400'
                   : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              <Icon className="h-5 w-5" />
-              <span>{tab.label}</span>
+              <Icon className="h-[21px] w-[21px]" strokeWidth={active ? 2.25 : 1.75} />
+              <span className="leading-tight whitespace-nowrap">{tab.label}</span>
             </button>
           );
         })}
@@ -1291,6 +1385,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
           type="text"
           value={newFolderName}
           onChange={(e) => setNewFolderName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && renameFolderTarget && newFolderName.trim()) {
+              onRenameFolder(renameFolderTarget.id, newFolderName.trim());
+              setRenameFolderTarget(null);
+            }
+          }}
           className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
         />
         <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
@@ -1332,6 +1432,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
           type="text"
           value={renameText}
           onChange={(e) => setRenameText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && renameTarget && renameText.trim()) {
+              onRenameDoc(renameTarget.id, renameText.trim());
+              setRenameTarget(null);
+            }
+          }}
           autoFocus
           className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
         />

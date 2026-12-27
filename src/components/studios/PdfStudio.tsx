@@ -820,15 +820,16 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       const snapshotBefore = stateRef.current;
       const id = uid('ann');
       const defaultPt = 12;
-      const boxW = Math.min(0.45, 1 - pt.x);
+      const boxW = Math.min(0.42, Math.max(0.18, 0.97 - pt.x));
+      const safeX = Math.max(0.02, Math.min(pt.x, 0.97 - boxW));
       const boxH = Math.max(0.028, (defaultPt * 1.45) / Math.max(1, canvasMetrics.pageHeightPt));
       const newAnn: PdfAnnotation = {
         id,
         pageIndex: currentPageIdx,
         type: 'text',
-        x: Math.min(pt.x, 0.92),
-        y: Math.min(pt.y, 0.95),
-        w: Math.max(0.16, boxW),
+        x: safeX,
+        y: Math.min(pt.y, 0.94),
+        w: boxW,
         h: boxH,
         text: '',
         fontSizePt: defaultPt,
@@ -1621,8 +1622,8 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       />
 
       {/* Top Studio Header */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-2.5 dark:border-slate-800 dark:bg-[#131720] md:px-4">
-        <div className="flex min-w-0 items-center gap-1.5">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-1.5 border-b border-slate-200 bg-white px-2 dark:border-slate-800 dark:bg-[#131720] sm:gap-2 sm:px-4">
+        <div className="flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1.5">
           <button
             type="button"
             onClick={async () => {
@@ -1631,7 +1632,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
               onBack();
             }}
             aria-label="Back to workspace"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="flex h-10 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100 active:scale-95 dark:hover:bg-slate-800 sm:w-10"
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
@@ -1640,12 +1641,12 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             onClick={() => setDrawerOpen(true)}
             aria-label="Open pages sidebar"
             title="Pages sidebar"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="flex h-10 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100 active:scale-95 dark:hover:bg-slate-800 sm:w-10"
           >
             <PanelLeft className="h-4.5 w-4.5" />
           </button>
-          <div className="min-w-0">
-            <h1 className="truncate text-sm font-semibold">{doc.title}</h1>
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{doc.title}</h1>
             <SaveStatusIndicator
               status={autosave.status}
               errorMessage={autosave.errorMessage}
@@ -1654,12 +1655,13 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0 sm:gap-1">
           <button
             type="button"
             onClick={() => setCoverOpen(true)}
             title="Cover Page Editor"
-            className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+            aria-label={hasPdfCover ? 'Edit Cover' : 'Cover'}
+            className={`flex h-9 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors active:scale-95 whitespace-nowrap sm:px-2.5 ${
               hasPdfCover
                 ? 'border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
                 : 'border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
@@ -1673,7 +1675,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             onClick={handleUndo}
             disabled={!canUndo && !editingTextId}
             aria-label="Undo"
-            className="flex h-10 w-10 items-center justify-center rounded-lg hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800"
+            className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-slate-100 active:scale-95 disabled:opacity-30 dark:hover:bg-slate-800 sm:h-10 sm:w-10"
           >
             <Undo2 className="h-4 w-4" />
           </button>
@@ -1682,7 +1684,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             onClick={handleRedo}
             disabled={!canRedo}
             aria-label="Redo"
-            className="flex h-10 w-10 items-center justify-center rounded-lg hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800"
+            className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-slate-100 active:scale-95 disabled:opacity-30 dark:hover:bg-slate-800 sm:h-10 sm:w-10"
           >
             <Redo2 className="h-4 w-4" />
           </button>
@@ -1693,7 +1695,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
               setExtractRange(`1-${state.pages.length}`);
               setExportModalOpen(true);
             }}
-            className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+            className="ml-0.5 flex min-h-[38px] items-center gap-1 rounded-lg bg-blue-700 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 active:scale-95 whitespace-nowrap sm:gap-1.5 sm:px-3"
           >
             <Download className="h-4 w-4" />
             <span>Export</span>
@@ -1718,8 +1720,8 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         </div>
       )}
 
-      {/* Info Notice Bar */}
-      {showInfoBar && (
+      {/* Info Notice Bar (hidden while an element is selected to keep screen spacious) */}
+      {showInfoBar && !selectedAnn && (
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
           <span className="truncate">
             {tool === 'edit-text'
@@ -1738,34 +1740,47 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         </div>
       )}
 
-      {/* Selected Element Quick Inspector */}
+      {/* Selected Element Quick Inspector — single sleek horizontal row on mobile so PDF stays large */}
       {selectedAnn && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-blue-50/70 px-3 py-1.5 text-xs dark:border-slate-800 dark:bg-blue-950/30">
-          <span className="font-medium text-blue-900 dark:text-blue-200 capitalize">
-            Selected: {selectedAnn.isReplacement ? 'Edited Text' : selectedAnn.type}
-          </span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {editingTextId === selectedAnn.id && (
-              <>
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => commitActiveTextEdit('cancel')}
-                  className="flex h-8 items-center gap-1 rounded border border-slate-300 bg-white px-2 font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  <span>Cancel</span>
-                </button>
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => commitActiveTextEdit('commit')}
-                  className="flex h-8 items-center gap-1 rounded bg-emerald-600 px-2 font-medium text-white hover:bg-emerald-700"
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  <span>Done</span>
-                </button>
-              </>
+        <div className="flex h-12 shrink-0 items-center gap-1.5 border-b border-slate-200 bg-white px-2 text-xs dark:border-slate-800 dark:bg-[#161B22] md:justify-center md:px-3">
+          {/* Pinned Done / Cancel while typing text so they never scroll out of reach */}
+          {editingTextId === selectedAnn.id && (
+            <div className="flex shrink-0 items-center gap-1 border-r border-slate-200 pr-1.5 dark:border-slate-700">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  if (e.pointerType === 'touch') e.preventDefault();
+                }}
+                onClick={() => commitActiveTextEdit('commit')}
+                className="flex h-9 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 font-medium text-white transition-colors hover:bg-emerald-700 active:scale-95 whitespace-nowrap"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>Done</span>
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  if (e.pointerType === 'touch') e.preventDefault();
+                }}
+                onClick={() => commitActiveTextEdit('cancel')}
+                aria-label="Cancel edit"
+                title="Cancel edit"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 bg-white font-medium text-slate-700 transition-colors hover:bg-slate-100 active:scale-95 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 sm:w-auto sm:gap-1 sm:px-2"
+              >
+                <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                <span className="hidden sm:inline">Cancel</span>
+              </button>
+            </div>
+          )}
+
+          {/* Horizontally scrollable single-row tool controls */}
+          <div className="scroll-touch-x flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto py-1 md:flex-initial">
+            {editingTextId !== selectedAnn.id && (
+              <span className="hidden shrink-0 pr-1 text-[11px] font-medium text-slate-500 capitalize dark:text-slate-400 sm:inline whitespace-nowrap">
+                {selectedAnn.isReplacement ? 'Edited' : selectedAnn.type}
+              </span>
             )}
 
             {(selectedAnn.type === 'image' || selectedAnn.type === 'signature') && (
@@ -1780,7 +1795,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                       ),
                     }))
                   }
-                  className="flex h-8 items-center gap-1 rounded border border-slate-300 bg-white px-2 dark:border-slate-600 dark:bg-slate-800"
+                  className="flex h-9 shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 dark:border-slate-600 dark:bg-slate-800 whitespace-nowrap"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>-15°</span>
@@ -1795,7 +1810,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                       ),
                     }))
                   }
-                  className="flex h-8 items-center gap-1 rounded border border-slate-300 bg-white px-2 dark:border-slate-600 dark:bg-slate-800"
+                  className="flex h-9 shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 dark:border-slate-600 dark:bg-slate-800 whitespace-nowrap"
                 >
                   <RotateCw className="h-3.5 w-3.5" />
                   <span>+15°</span>
@@ -1804,7 +1819,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             )}
 
             {selectedAnn.type === 'text' && (
-              <div className="flex flex-wrap items-center gap-1">
+              <>
                 <select
                   aria-label="Font family"
                   value={selectedAnn.fontFamily || 'helvetica'}
@@ -1818,7 +1833,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                       ),
                     }));
                   }}
-                  className="h-8 rounded border border-slate-300 bg-white px-1.5 text-xs dark:border-slate-600 dark:bg-slate-800"
+                  className="h-9 shrink-0 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
                 >
                   <option value="helvetica">Sans</option>
                   <option value="times">Serif</option>
@@ -1849,7 +1864,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                     }));
                   }}
                   aria-label="Toggle bold"
-                  className={`flex h-9 w-9 items-center justify-center rounded border ${
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors active:scale-95 ${
                     (editingTextId === selectedAnn.id ? activeRunStyle.bold : selectedAnn.fontWeight === 'bold')
                       ? 'border-blue-600 bg-blue-600 text-white'
                       : 'border-slate-300 bg-white text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200'
@@ -1882,7 +1897,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                     }));
                   }}
                   aria-label="Toggle italic"
-                  className={`flex h-9 w-9 items-center justify-center rounded border ${
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors active:scale-95 ${
                     (editingTextId === selectedAnn.id ? activeRunStyle.italic : selectedAnn.fontStyle === 'italic')
                       ? 'border-blue-600 bg-blue-600 text-white'
                       : 'border-slate-300 bg-white text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200'
@@ -1890,78 +1905,80 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                 >
                   <Italic className="h-3.5 w-3.5" />
                 </button>
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onPointerDown={(e) => {
-                    if (e.pointerType === 'touch') e.preventDefault();
-                  }}
-                  onClick={() => {
-                    if (editingTextId === selectedAnn.id && runEditorRef.current) {
-                      const nextPt = Math.max(5, Number((activeRunStyle.fontSize - 1).toFixed(1)));
-                      runEditorRef.current.applyFormat({ fontSize: nextPt });
-                      return;
-                    }
-                    pushState((prev) => ({
-                      ...prev,
-                      annotations: prev.annotations.map((a) => {
-                        if (a.id !== selectedAnn.id) return a;
-                        const curPt = resolveAnnotationFontSizePt(a, canvasMetrics.pageWidthPt);
-                        const nextPt = Math.max(5, Number((curPt - 1).toFixed(1)));
-                        return {
-                          ...a,
-                          fontSizePt: nextPt,
-                          fontSize: Math.round((nextPt / canvasMetrics.pageWidthPt) * 600),
-                          runs: a.runs?.map((r) => ({ ...r, fontSize: nextPt })),
-                        };
-                      }),
-                    }));
-                  }}
-                  className="flex h-9 w-9 items-center justify-center rounded border border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800"
-                  aria-label="Decrease font size"
-                >
-                  <Minus className="h-3.5 w-3.5" />
-                </button>
-                <span className="min-w-[34px] text-center tabular-nums">
-                  {Math.round(
-                    editingTextId === selectedAnn.id
-                      ? activeRunStyle.fontSize
-                      : resolveAnnotationFontSizePt(selectedAnn, canvasMetrics.pageWidthPt)
-                  )}
-                  pt
-                </span>
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onPointerDown={(e) => {
-                    if (e.pointerType === 'touch') e.preventDefault();
-                  }}
-                  onClick={() => {
-                    if (editingTextId === selectedAnn.id && runEditorRef.current) {
-                      const nextPt = Math.min(72, Number((activeRunStyle.fontSize + 1).toFixed(1)));
-                      runEditorRef.current.applyFormat({ fontSize: nextPt });
-                      return;
-                    }
-                    pushState((prev) => ({
-                      ...prev,
-                      annotations: prev.annotations.map((a) => {
-                        if (a.id !== selectedAnn.id) return a;
-                        const curPt = resolveAnnotationFontSizePt(a, canvasMetrics.pageWidthPt);
-                        const nextPt = Math.min(72, Number((curPt + 1).toFixed(1)));
-                        return {
-                          ...a,
-                          fontSizePt: nextPt,
-                          fontSize: Math.round((nextPt / canvasMetrics.pageWidthPt) * 600),
-                          runs: a.runs?.map((r) => ({ ...r, fontSize: nextPt })),
-                        };
-                      }),
-                    }));
-                  }}
-                  className="flex h-9 w-9 items-center justify-center rounded border border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800"
-                  aria-label="Increase font size"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex shrink-0 items-center rounded-lg border border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onPointerDown={(e) => {
+                      if (e.pointerType === 'touch') e.preventDefault();
+                    }}
+                    onClick={() => {
+                      if (editingTextId === selectedAnn.id && runEditorRef.current) {
+                        const nextPt = Math.max(5, Number((activeRunStyle.fontSize - 1).toFixed(1)));
+                        runEditorRef.current.applyFormat({ fontSize: nextPt });
+                        return;
+                      }
+                      pushState((prev) => ({
+                        ...prev,
+                        annotations: prev.annotations.map((a) => {
+                          if (a.id !== selectedAnn.id) return a;
+                          const curPt = resolveAnnotationFontSizePt(a, canvasMetrics.pageWidthPt);
+                          const nextPt = Math.max(5, Number((curPt - 1).toFixed(1)));
+                          return {
+                            ...a,
+                            fontSizePt: nextPt,
+                            fontSize: Math.round((nextPt / canvasMetrics.pageWidthPt) * 600),
+                            runs: a.runs?.map((r) => ({ ...r, fontSize: nextPt })),
+                          };
+                        }),
+                      }));
+                    }}
+                    className="flex h-8.5 w-8 items-center justify-center rounded-l-lg text-slate-700 hover:bg-slate-100 active:scale-95 dark:text-slate-200 dark:hover:bg-slate-700"
+                    aria-label="Decrease font size"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="min-w-[30px] text-center text-[11px] font-medium tabular-nums text-slate-800 dark:text-slate-100">
+                    {Math.round(
+                      editingTextId === selectedAnn.id
+                        ? activeRunStyle.fontSize
+                        : resolveAnnotationFontSizePt(selectedAnn, canvasMetrics.pageWidthPt)
+                    )}
+                    pt
+                  </span>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onPointerDown={(e) => {
+                      if (e.pointerType === 'touch') e.preventDefault();
+                    }}
+                    onClick={() => {
+                      if (editingTextId === selectedAnn.id && runEditorRef.current) {
+                        const nextPt = Math.min(72, Number((activeRunStyle.fontSize + 1).toFixed(1)));
+                        runEditorRef.current.applyFormat({ fontSize: nextPt });
+                        return;
+                      }
+                      pushState((prev) => ({
+                        ...prev,
+                        annotations: prev.annotations.map((a) => {
+                          if (a.id !== selectedAnn.id) return a;
+                          const curPt = resolveAnnotationFontSizePt(a, canvasMetrics.pageWidthPt);
+                          const nextPt = Math.min(72, Number((curPt + 1).toFixed(1)));
+                          return {
+                            ...a,
+                            fontSizePt: nextPt,
+                            fontSize: Math.round((nextPt / canvasMetrics.pageWidthPt) * 600),
+                            runs: a.runs?.map((r) => ({ ...r, fontSize: nextPt })),
+                          };
+                        }),
+                      }));
+                    }}
+                    className="flex h-8.5 w-8 items-center justify-center rounded-r-lg text-slate-700 hover:bg-slate-100 active:scale-95 dark:text-slate-200 dark:hover:bg-slate-700"
+                    aria-label="Increase font size"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
                 <input
                   type="color"
                   aria-label="Text color"
@@ -1990,7 +2007,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                       ),
                     }));
                   }}
-                  className="h-9 w-9 cursor-pointer rounded border border-slate-300 bg-white p-0.5 dark:border-slate-600 dark:bg-slate-800"
+                  className="h-9 w-9 shrink-0 cursor-pointer rounded-lg border border-slate-300 bg-white p-0.5 dark:border-slate-600 dark:bg-slate-800"
                 />
                 <button
                   type="button"
@@ -2012,7 +2029,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                       }),
                     }))
                   }
-                  className={`ml-0.5 flex h-8 items-center rounded border px-2 text-xs font-medium ${
+                  className={`flex h-9 shrink-0 items-center rounded-lg border px-2.5 text-xs font-medium transition-colors active:scale-95 whitespace-nowrap ${
                     selectedAnn.fillColor && selectedAnn.fillColor !== 'transparent'
                       ? 'border-blue-600 bg-blue-600 text-white'
                       : 'border-slate-300 bg-white text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200'
@@ -2024,12 +2041,12 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                   <button
                     type="button"
                     onClick={() => openExistingTextForEdit(selectedAnn)}
-                    className="flex h-8 items-center rounded border border-blue-300 bg-white px-2 text-xs font-medium text-blue-700 dark:border-blue-700 dark:bg-slate-800 dark:text-blue-300"
+                    className="flex h-9 shrink-0 items-center rounded-lg border border-blue-300 bg-blue-50 px-2.5 text-xs font-medium text-blue-700 dark:border-blue-700 dark:bg-blue-950/60 dark:text-blue-200 whitespace-nowrap"
                   >
                     Edit
                   </button>
                 )}
-              </div>
+              </>
             )}
 
             <button
@@ -2044,10 +2061,12 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                 }));
                 setSelectedAnnId(null);
               }}
-              className="flex h-8 items-center gap-1 rounded bg-red-600 px-2.5 text-white hover:bg-red-700"
+              aria-label="Delete selected element"
+              title="Delete"
+              className="flex h-9 w-9 shrink-0 items-center justify-center gap-1 rounded-lg bg-red-600 text-white transition-colors hover:bg-red-700 active:scale-95 sm:w-auto sm:px-2.5"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              <span>Delete</span>
+              <span className="hidden sm:inline">Delete</span>
             </button>
           </div>
         </div>
@@ -2277,7 +2296,14 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                     width: `${hitWidth * 100}%`,
                     height: isEditing && ann.type === 'text' ? 'auto' : `${hitHeight * 100}%`,
                     minHeight: isEditing && ann.type === 'text' ? `${hitHeight * 100}%` : undefined,
-                    minWidth: isEditing && ann.type === 'text' ? `${Math.max(hitWidth * 100, 14)}%` : undefined,
+                    minWidth:
+                      isEditing && ann.type === 'text'
+                        ? `${Math.min(Math.max(hitWidth * 100, 14), Math.max(12, (0.98 - hitLeft) * 100))}%`
+                        : undefined,
+                    maxWidth:
+                      isEditing && ann.type === 'text'
+                        ? `${Math.max(12, (0.98 - hitLeft) * 100)}%`
+                        : undefined,
                     transform: ann.rotation ? `rotate(${ann.rotation}deg)` : undefined,
                     transformOrigin: 'top left',
                     zIndex: isEditing ? 30 : selected ? 20 : ann.type === 'text' ? 10 : 5,
@@ -2511,8 +2537,12 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         )}
       </div>
 
-      {/* Bottom Contextual Tool Dock (auto-hides while typing with soft keyboard on mobile) */}
-      <footer className="mobile-bottom-nav shrink-0 border-t border-slate-200 bg-white pb-safe dark:border-slate-800 dark:bg-[#131720]">
+      {/* Bottom Contextual Tool Dock (hidden on mobile while actively typing text so keyboard has room) */}
+      <footer
+        className={`mobile-bottom-nav shrink-0 border-t border-slate-200 bg-white pb-safe dark:border-slate-800 dark:bg-[#131720] ${
+          editingTextId ? 'hidden md:block' : ''
+        }`}
+      >
         <div className="flex items-center gap-1 overflow-x-auto px-2 py-2 md:justify-center">
           {(
             [
@@ -2599,7 +2629,8 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           </button>
         </div>
 
-        {/* Color & Stroke row */}
+        {/* Color & Stroke row (only shown when drawing/marking tools are active) */}
+        {tool !== 'select' && tool !== 'edit-text' && (
         <div className="flex items-center justify-between gap-3 border-t border-slate-100 px-3 py-1.5 dark:border-slate-800/70 md:justify-center">
           <div className="flex items-center gap-2">
             {COLORS.map((c) => (
@@ -2638,6 +2669,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             />
           </div>
         </div>
+        )}
       </footer>
 
       {/* Pages Organizer Modal */}

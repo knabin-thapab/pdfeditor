@@ -47,6 +47,13 @@ import { ImageStudio } from './components/studios/ImageStudio';
 import { ToastContainer, type ToastItem } from './components/ui/Toast';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useVisualViewport } from './hooks/useVisualViewport';
+import {
+  clearShareTokenFromUrl,
+  getSavedDisplayName,
+  getShareTokenFromUrl,
+  verifyShareToken,
+  type CollabSessionInfo,
+} from './lib/collabClient';
 
 export default function App() {
   useVisualViewport();
@@ -66,6 +73,8 @@ export default function App() {
   const [activeNav, setActiveNav] = useState<NavSection>('recent');
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [openDocId, setOpenDocId] = useState<string | null>(null);
+  const [sharedSession, setSharedSession] = useState<CollabSessionInfo | null>(null);
+  const [sharedDoc, setSharedDoc] = useState<DocumentRecord | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const notify = useCallback((message: string, type: 'info' | 'success' | 'error' = 'info') => {
@@ -117,6 +126,66 @@ export default function App() {
         }
 
         await refreshData();
+
+        // Check if opened via a Word share link (/?share=<token>)
+        const shareToken = getShareTokenFromUrl();
+        if (shareToken) {
+          try {
+            const verified = await verifyShareToken(shareToken);
+            const now = Date.now();
+            const sessionInfo: CollabSessionInfo = {
+              mode: 'shared',
+              docId: verified.docId,
+              docTitle: verified.docTitle,
+              roomId: verified.roomId,
+              role: verified.role,
+              token: shareToken,
+              version: verified.version,
+              expiresAt: verified.expiresAt,
+              displayName: getSavedDisplayName(),
+            };
+            const transientDoc: DocumentRecord = {
+              id: verified.docId,
+              title: verified.docTitle,
+              type: 'word',
+              folderId: null,
+              favorite: false,
+              deletedAt: null,
+              createdAt: now,
+              updatedAt: now,
+              sizeBytes: 0,
+              mimeType: 'application/vnd.nabin.word',
+              storageBackend: 'idb',
+              state: {
+                html: '<p></p>',
+                fontFamily: 'DM Sans, sans-serif',
+                fontSize: 12,
+                lineSpacing: 1.5,
+                margins: { top: 20, right: 20, bottom: 20, left: 20 },
+                headerText: '',
+                footerText: '',
+                showPageNumbers: true,
+                pageSize: 'A4',
+              },
+            };
+            setSharedSession(sessionInfo);
+            setSharedDoc(transientDoc);
+            notify(
+              verified.role === 'editor'
+                ? `Opened "${verified.docTitle}" for live editing.`
+                : `Opened "${verified.docTitle}" in view-only mode.`,
+              'success'
+            );
+          } catch (shareErr) {
+            clearShareTokenFromUrl();
+            notify(
+              shareErr instanceof Error
+                ? shareErr.message
+                : 'Share link is invalid or expired.',
+              'error'
+            );
+          }
+        }
       } catch (err) {
         notify(
           err instanceof Error ? err.message : 'Unable to initialize offline storage.',
@@ -697,7 +766,19 @@ export default function App() {
 
   return (
     <>
-      {activeDoc ? (
+      {sharedDoc && sharedSession ? (
+        <WordStudio
+          doc={sharedDoc}
+          collabSession={sharedSession}
+          onBack={() => {
+            setSharedDoc(null);
+            setSharedSession(null);
+            clearShareTokenFromUrl();
+          }}
+          onDocUpdated={() => undefined}
+          onNotify={notify}
+        />
+      ) : activeDoc ? (
         activeDoc.type === 'pdf' ? (
           <PdfStudio
             doc={activeDoc}

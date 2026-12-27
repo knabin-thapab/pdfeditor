@@ -13,8 +13,9 @@ const APP_SHELL = [
 
 function shouldSkipAppCache(url) {
   const p = url.pathname;
-  // Never cache Vite dev server modules, source files, or HMR endpoints
+  // Never cache API endpoints, Vite dev server modules, source files, or HMR endpoints
   if (
+    p.startsWith('/api/') ||
     p.startsWith('/@') ||
     p.startsWith('/node_modules/') ||
     p.startsWith('/src/') ||
