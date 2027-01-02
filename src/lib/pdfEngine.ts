@@ -9,19 +9,29 @@ import {
 import type { ImagePdfState, PdfAnnotation, PdfDocState, PdfPageMeta } from '../types';
 import { loadBlob } from './db';
 import {
+  type ExtractedPdfImageBlock,
   type ExtractedPdfTextBlock,
+  type PdfMatrix2D,
   type RawPdfTextRun,
   type VisualPageBox,
   classifyPdfFont,
+  computeEmbeddedImageRect,
   computeVisualPageBox,
+  dedupeImageBlocks,
   groupRawRunsIntoBlocks,
   isWinAnsiEncodable,
+  multiplyPdfMatrices,
   normalizeRotation,
   normalizedRectToPdfRect,
   normalizedToPdfPoint,
   resolveAnnotationFontSizePt,
   wrapTextToLines,
 } from './pdfGeometry';
+import {
+  bakeImageEditsToDataUrl,
+  computeRotatedPdfImageOrigin,
+  hasActiveImageEdits,
+} from './imageEditUtils';
 import {
   DEVANAGARI_FONT_FAMILY,
   renderShapedRichTextBlockToPng,
@@ -33,7 +43,7 @@ import {
 } from './richText';
 import { dataUrlToUint8Array, hexToRgbNormalized, renderCroppedRotatedImage } from './utils';
 
-export type { ExtractedPdfTextBlock } from './pdfGeometry';
+export type { ExtractedPdfImageBlock, ExtractedPdfTextBlock } from './pdfGeometry';
 
 // Always use locally hosted worker copied to /public so PDF rendering works 100% offline
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
@@ -279,6 +289,55 @@ export async function extractPdfTextBlocks(
   }
 
   return groupRawRunsIntoBlocks(raws, vpW, vpH);
+}
+
+/**
+ * Detects real embedded raster images on a PDF page by walking PDF.js operator lists
+ * and tracking the 2D graphics state CTM matrix stack (save / restore / transform).
+ * Enables selecting, cropping, replacing, rotating, flipping, or erasing existing PDF images.
+ */
+export async function extractPdfImageBlocks(
+  pdf: LoadedPdfDoc,
+  pageNumber1Based: number,
+  extraRotation = 0
+): Promise<ExtractedPdfImageBlock[]> {
+  const page = await pdf.getPage(pageNumber1Based);
+  const baseRotation = page.rotate || 0;
+  const totalRotation = normalizeRotation(baseRotation + extraRotation);
+  const viewport = page.getViewport({ scale: 1, rotation: totalRotation });
+  const opList = await page.getOperatorList();
+  const vpW = Math.max(1, viewport.width);
+  const vpH = Math.max(1, viewport.height);
+  const vpTransform = viewport.transform as unknown as PdfMatrix2D;
+
+  const OPS = pdfjsLib.OPS;
+  const stack: PdfMatrix2D[] = [];
+  let ctm: PdfMatrix2D = [1, 0, 0, 1, 0, 0];
+  const found: ExtractedPdfImageBlock[] = [];
+
+  for (let i = 0; i < opList.fnArray.length; i++) {
+    const fn = opList.fnArray[i];
+    const args = opList.argsArray[i];
+
+    if (fn === OPS.save) {
+      stack.push([...ctm] as PdfMatrix2D);
+    } else if (fn === OPS.restore) {
+      ctm = stack.pop() || [1, 0, 0, 1, 0, 0];
+    } else if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) {
+      const m: PdfMatrix2D = [args[0], args[1], args[2], args[3], args[4], args[5]];
+      ctm = multiplyPdfMatrices(ctm, m);
+    } else if (
+      fn === OPS.paintImageXObject ||
+      fn === OPS.paintInlineImageXObject ||
+      fn === OPS.paintImageMaskXObject ||
+      fn === OPS.paintImageXObjectRepeat
+    ) {
+      const rect = computeEmbeddedImageRect(ctm, vpTransform, vpW, vpH, i);
+      if (rect) found.push(rect);
+    }
+  }
+
+  return dedupeImageBlocks(found);
 }
 
 type FontMap = Record<
@@ -658,16 +717,33 @@ async function drawAnnotationOnPdfPage(
     return;
   }
 
-  if ((ann.type === 'image' || ann.type === 'signature') && ann.imageDataUrl) {
+  if (ann.type === 'image' || ann.type === 'signature') {
+    // Draw exact coverRect behind replaced/erased embedded PDF images so originals never bleed through
+    if (ann.coverRect && ann.fillColor && ann.fillColor !== 'transparent') {
+      const bg = hexToRgbNormalized(ann.fillColor);
+      const pdfMask = normalizedRectToPdfRect(ann.coverRect, box);
+      page.drawRectangle({
+        x: Math.max(box.x, pdfMask.x),
+        y: Math.max(box.y, pdfMask.y),
+        width: Math.max(1, pdfMask.width),
+        height: Math.max(1, pdfMask.height),
+        color: rgb(bg.r, bg.g, bg.b),
+        borderWidth: 0,
+      });
+    }
+    if (!ann.imageDataUrl) return;
     const img = embeddedImages.get(ann.id);
     if (img) {
       const pdfRect = normalizedRectToPdfRect(ann, box);
+      const drawW = Math.max(1, pdfRect.width);
+      const drawH = Math.max(1, pdfRect.height);
+      const rot = computeRotatedPdfImageOrigin(pdfRect.x, pdfRect.y, drawW, drawH, userRotDeg);
       page.drawImage(img, {
-        x: pdfRect.x,
-        y: pdfRect.y,
-        width: Math.max(1, pdfRect.width),
-        height: Math.max(1, pdfRect.height),
-        rotate: userRotDeg ? degrees(-userRotDeg) : undefined,
+        x: rot.x,
+        y: rot.y,
+        width: drawW,
+        height: drawH,
+        rotate: rot.pdfRotateDeg ? degrees(rot.pdfRotateDeg) : undefined,
         opacity: ann.opacity ?? 1,
       });
     }
@@ -699,12 +775,23 @@ export async function exportEditedPdf(
     }
   }
 
-  // Pre-embed all images & signatures
+  // Pre-embed all images & signatures (baking non-destructive crop, flip, and adjustments cleanly)
   const embeddedImages = new Map<string, Awaited<ReturnType<PDFDocument['embedPng']>>>();
   for (const ann of state.annotations) {
     if ((ann.type === 'image' || ann.type === 'signature') && ann.imageDataUrl) {
       try {
-        embeddedImages.set(ann.id, await embedAnyImage(outDoc, ann.imageDataUrl));
+        let finalUrl = ann.imageDataUrl;
+        if (hasActiveImageEdits(ann)) {
+          const baked = await bakeImageEditsToDataUrl(ann.imageDataUrl, {
+            imageCrop: ann.imageCrop,
+            flipX: ann.flipX,
+            flipY: ann.flipY,
+            imageFilters: ann.imageFilters,
+            preserveAlpha: ann.type === 'signature' || ann.imageDataUrl.startsWith('data:image/png'),
+          });
+          finalUrl = baked.dataUrl;
+        }
+        embeddedImages.set(ann.id, await embedAnyImage(outDoc, finalUrl));
       } catch {
         // Skip invalid image safely
       }

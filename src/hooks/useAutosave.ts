@@ -53,7 +53,6 @@ export function useAutosave<T>({
     }
 
     isSavingRef.current = true;
-    setStatus('saving');
     setErrorMessage(null);
 
     try {
@@ -103,7 +102,6 @@ export function useAutosave<T>({
       return;
     }
     isDirtyRef.current = true;
-    setStatus('saving');
 
     if (timerRef.current) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {

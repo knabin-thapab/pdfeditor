@@ -69,6 +69,17 @@ export interface PdfAnnotation {
   strokeWidth?: number;
   opacity?: number;
   imageDataUrl?: string;
+  /** Optional non-destructive crop fractions [0..0.48] relative to imageDataUrl */
+  imageCrop?: { top: number; right: number; bottom: number; left: number };
+  /** Optional horizontal/vertical mirror flip */
+  flipX?: boolean;
+  flipY?: boolean;
+  /** Optional visual adjustments baked cleanly on PDF export */
+  imageFilters?: {
+    brightness?: number; // 0.4..1.8 (default 1)
+    contrast?: number; // 0.4..1.8 (default 1)
+    grayscale?: boolean;
+  };
   points?: Array<{ x: number; y: number }>;
 }
 

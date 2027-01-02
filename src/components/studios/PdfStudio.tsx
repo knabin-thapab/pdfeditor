@@ -9,10 +9,14 @@ import {
   ChevronRight,
   Circle,
   Copy,
+  Crop,
   Download,
+  Eraser,
   FileImage,
   FilePenLine,
   FilePlus,
+  FlipHorizontal2,
+  FlipVertical2,
   Highlighter,
   History,
   ImagePlus,
@@ -24,6 +28,7 @@ import {
   PenTool,
   Plus,
   Redo2,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   ScanText,
@@ -43,16 +48,24 @@ import { loadBlob, saveBlob, saveDocument, saveVersionSnapshot } from '../../lib
 import {
   closePdfDoc,
   exportEditedPdf,
+  extractPdfImageBlocks,
   extractPdfTextBlocks,
   generatePdfThumbnail,
   isRenderingCancelledError,
   openPdfFromBlob,
   renderPdfPageToCanvas,
+  type ExtractedPdfImageBlock,
   type ExtractedPdfTextBlock,
   type LoadedPdfDoc,
   type PdfRenderTask,
   type RenderedPageMetrics,
 } from '../../lib/pdfEngine';
+import {
+  buildCssImageFilter,
+  extractCanvasRegionAsDataUrl,
+  isCropActive,
+  normalizeImageCrop,
+} from '../../lib/imageEditUtils';
 import {
   buildSmoothSvgPath,
   pdfHistoryReducer,
@@ -77,10 +90,12 @@ import {
 } from '../ui/RichTextRunEditor';
 import { CoverPageEditor } from '../CoverPageEditor';
 import { OcrScannerModal } from '../OcrScannerModal';
+import { PdfImageEditorModal, type PdfImageEditorSavePayload } from '../PdfImageEditorModal';
 
 type PdfTool =
   | 'select'
   | 'edit-text'
+  | 'edit-image'
   | 'text'
   | 'highlight'
   | 'underline'
@@ -202,14 +217,18 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [extractRange, setExtractRange] = useState('1');
   const [ocrModalOpen, setOcrModalOpen] = useState(false);
+  const [imageEditorOpen, setImageEditorOpen] = useState(false);
   const [showInfoBar, setShowInfoBar] = useState(true);
   const [detectedTextBlocks, setDetectedTextBlocks] = useState<ExtractedPdfTextBlock[]>([]);
   const [scanningText, setScanningText] = useState(false);
+  const [detectedImageBlocks, setDetectedImageBlocks] = useState<ExtractedPdfImageBlock[]>([]);
+  const [scanningImages, setScanningImages] = useState(false);
 
   const stateRef = useRef<PdfDocState>(state);
   stateRef.current = state;
 
   const pendingEditRef = useRef<PendingTextEdit | null>(null);
+  const replaceTargetAnnIdRef = useRef<string | null>(null);
   const runEditorRef = useRef<RichTextRunEditorHandle>(null);
   const [activeRunStyle, setActiveRunStyle] = useState<{
     bold: boolean;
@@ -225,6 +244,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   const pdfCanvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const replaceImageInputRef = useRef<HTMLInputElement>(null);
   const mergeInputRef = useRef<HTMLInputElement>(null);
   const sigCanvasRef = useRef<HTMLCanvasElement>(null);
   const sigDrawingRef = useRef(false);
@@ -239,6 +259,8 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     origY?: number;
     origW?: number;
     origH?: number;
+    moved?: boolean;
+    wasSelectedText?: boolean;
     snapshotBeforeGesture?: PdfDocState;
     draftAnn?: PdfAnnotation;
     pointerId?: number;
@@ -315,9 +337,6 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     }
 
     // Existing annotation edited
-    if (unchanged) {
-      return;
-    }
     if (!pending.isReplacement && trimmed.length === 0) {
       // Deleting all text of a non-replacement Add Text box removes it cleanly
       const withoutEmpty: PdfDocState = {
@@ -332,6 +351,8 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       setSelectedAnnId(null);
       return;
     }
+    // FINALIZE_GESTURE compares full annotation state (including text, runs, fontSizePt, color, bold, italic)
+    // so both text edits and formatting-only edits are recorded atomically with zero duplicate entries.
     dispatchHistory({
       type: 'FINALIZE_GESTURE',
       snapshotBeforeGesture: pending.snapshotBeforeEdit,
@@ -386,21 +407,29 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Keyboard shortcuts on desktop
+  // Keyboard shortcuts on desktop (never hijack Backspace/Delete/typing inside contentEditable!)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName?.toLowerCase();
+      const isEditingEditable =
+        Boolean(targetEl?.isContentEditable) ||
+        Boolean(targetEl?.closest?.('[contenteditable="true"]')) ||
+        Boolean(pendingEditRef.current) ||
+        Boolean(editingTextId);
       if (e.key === 'Escape' && pendingEditRef.current) {
         e.preventDefault();
         commitActiveTextEdit('cancel');
         return;
       }
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void autosave.saveNow();
         onNotify('Saved locally', 'success');
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        return;
+      }
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || isEditingEditable) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
@@ -418,7 +447,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [autosave, commitActiveTextEdit, handleRedo, handleUndo, onNotify, pushState, selectedAnnId]);
+  }, [autosave, commitActiveTextEdit, editingTextId, handleRedo, handleUndo, onNotify, pushState, selectedAnnId]);
 
   // Load original & extra PDF blobs via PDF.js
   useEffect(() => {
@@ -622,6 +651,41 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     };
   }, [tool, loadingPdf, currentPageMeta?.id, currentPageMeta?.sourceDocKey, currentPageMeta?.sourcePageIndex, currentPageMeta?.rotation, onNotify]);
 
+  // Detect real embedded PDF raster images whenever "Edit Img" mode is active
+  useEffect(() => {
+    if (tool !== 'edit-image' || loadingPdf || !currentPageMeta) {
+      setDetectedImageBlocks([]);
+      return;
+    }
+    if (currentPageMeta.sourceDocKey === 'blank') {
+      setDetectedImageBlocks([]);
+      onNotify('Blank page has no embedded images yet. Tap Image to insert one.', 'info');
+      return;
+    }
+    const pdfDoc = loadedPdfsRef.current.get(currentPageMeta.sourceDocKey);
+    if (!pdfDoc) return;
+    let cancelled = false;
+    setScanningImages(true);
+    setDetectedImageBlocks([]);
+    extractPdfImageBlocks(pdfDoc, currentPageMeta.sourcePageIndex + 1, currentPageMeta.rotation || 0)
+      .then((blocks) => {
+        if (cancelled) return;
+        setDetectedImageBlocks(blocks);
+        if (blocks.length === 0) {
+          onNotify('No embedded raster images detected on this page. Tap Image to add one.', 'info');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDetectedImageBlocks([]);
+      })
+      .finally(() => {
+        if (!cancelled) setScanningImages(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tool, loadingPdf, currentPageMeta?.id, currentPageMeta?.sourceDocKey, currentPageMeta?.sourcePageIndex, currentPageMeta?.rotation, onNotify]);
+
   /**
    * Samples the true paper/background color just outside the tight text box using a
    * multi-point median so stray rules/borders/glyphs don't corrupt the sampled color.
@@ -781,6 +845,14 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         originalText: block.str,
         snapshotBeforeEdit: snapshotBefore,
       };
+      // Sync toolbar style immediately to the original PDF text's exact size, weight, style & ink color
+      setActiveRunStyle({
+        bold: block.fontWeight === 'bold',
+        italic: block.fontStyle === 'italic',
+        color: inkColor,
+        fontSize: block.fontSizePt,
+        hasSelection: false,
+      });
 
       dispatchHistory({
         type: 'LIVE_PATCH',
@@ -811,7 +883,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
 
     const pt = getNormalizedPoint(e.clientX, e.clientY);
 
-    if (tool === 'select' || tool === 'edit-text') {
+    if (tool === 'select' || tool === 'edit-text' || tool === 'edit-image') {
       setSelectedAnnId(null);
       return;
     }
@@ -848,6 +920,13 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         originalText: '',
         snapshotBeforeEdit: snapshotBefore,
       };
+      setActiveRunStyle({
+        bold: false,
+        italic: false,
+        color,
+        fontSize: defaultPt,
+        hasSelection: false,
+      });
       dispatchHistory({
         type: 'LIVE_PATCH',
         updater: (prev) => ({ ...prev, annotations: [...prev.annotations, newAnn] }),
@@ -921,6 +1000,8 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     if (drag.mode === 'move' && drag.annId) {
       const dx = pt.x - drag.startX;
       const dy = pt.y - drag.startY;
+      if (Math.hypot(dx, dy) < 0.004 && !drag.moved) return;
+      drag.moved = true;
       dispatchHistory({
         type: 'LIVE_PATCH',
         updater: (prev) => ({
@@ -993,6 +1074,14 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     } else if ((drag.mode === 'move' || drag.mode === 'resize') && drag.snapshotBeforeGesture) {
       if (cancelled) {
         dispatchHistory({ type: 'REPLACE_PRESENT', next: drag.snapshotBeforeGesture });
+      } else if (drag.mode === 'move' && !drag.moved && drag.wasSelectedText && drag.annId) {
+        // Short second tap on already-selected text opens it for editing (mobile-friendly!)
+        const tapped = stateRef.current.annotations.find((a) => a.id === drag.annId);
+        dragRef.current = null;
+        if (tapped && tapped.type === 'text') {
+          openExistingTextForEdit(tapped);
+        }
+        return;
       } else {
         dispatchHistory({
           type: 'FINALIZE_GESTURE',
@@ -1010,6 +1099,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     if (pendingEditRef.current) {
       commitActiveTextEdit('commit');
     }
+    const wasSelectedText = selectedAnnId === ann.id && ann.type === 'text';
     setSelectedAnnId(ann.id);
     const pt = getNormalizedPoint(e.clientX, e.clientY);
     try {
@@ -1024,6 +1114,8 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       annId: ann.id,
       origX: ann.x,
       origY: ann.y,
+      moved: false,
+      wasSelectedText,
       snapshotBeforeGesture: stateRef.current,
       pointerId: e.pointerId,
     };
@@ -1111,10 +1203,150 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       pushState((prev) => ({ ...prev, annotations: [...prev.annotations, newAnn] }));
       setSelectedAnnId(newAnn.id);
       setTool('select');
-      onNotify('Image inserted. Drag to position or resize.', 'success');
+      onNotify('Image inserted. Select it to crop, replace, flip, or rotate.', 'success');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to insert image.', 'error');
     }
+  };
+
+  // Replace an existing image annotation (inserted or extracted embedded PDF image)
+  const handleReplaceImageFile = async (file: File) => {
+    const targetId = replaceTargetAnnIdRef.current || selectedAnnId;
+    if (!targetId) return;
+    try {
+      const processed = await processImageFile(file, 1400, 0.88);
+      const target = stateRef.current.annotations.find((a) => a.id === targetId);
+      if (!target) return;
+      const ratio = processed.height / Math.max(1, processed.width);
+      // Keep the same slot width & origin; adjust height smoothly while keeping inside page bounds
+      const maxH = Math.max(0.05, 0.98 - target.y);
+      const nextH = target.coverRect
+        ? target.h
+        : Math.min(maxH, Math.max(0.04, target.w * ratio * (canvasMetrics.width / Math.max(1, canvasMetrics.height))));
+      pushState((prev) => ({
+        ...prev,
+        annotations: prev.annotations.map((a) =>
+          a.id === targetId
+            ? {
+                ...a,
+                imageDataUrl: processed.dataUrl,
+                imageCrop: undefined,
+                flipX: false,
+                flipY: false,
+                h: nextH,
+              }
+            : a
+        ),
+      }));
+      setSelectedAnnId(targetId);
+      onNotify('Image replaced cleanly.', 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to replace image.', 'error');
+    } finally {
+      replaceTargetAnnIdRef.current = null;
+    }
+  };
+
+  const triggerReplaceImage = (annId: string) => {
+    replaceTargetAnnIdRef.current = annId;
+    replaceImageInputRef.current?.click();
+  };
+
+  // Turn a detected embedded PDF image into a fully editable annotation (crop / replace / move / flip / erase)
+  const selectEmbeddedPdfImage = useCallback(
+    (block: ExtractedPdfImageBlock) => {
+      const existing = stateRef.current.annotations.find(
+        (a) =>
+          a.pageIndex === currentPageIdx &&
+          a.type === 'image' &&
+          (a.sourceBlockId === block.id ||
+            (a.coverRect &&
+              Math.abs(a.coverRect.x - block.coverRect.x) < 0.01 &&
+              Math.abs(a.coverRect.y - block.coverRect.y) < 0.01))
+      );
+      if (existing) {
+        setSelectedAnnId(existing.id);
+        setTool('select');
+        return;
+      }
+
+      const canvas = pdfCanvasRef.current;
+      if (!canvas) {
+        onNotify('Page canvas is still loading. Try again in a moment.', 'info');
+        return;
+      }
+      const extractedUrl = extractCanvasRegionAsDataUrl(canvas, block.x, block.y, block.w, block.h, 1500);
+      if (!extractedUrl) {
+        onNotify('Unable to extract this embedded image region.', 'error');
+        return;
+      }
+      const bgHex = sampleBgHexAt(block.coverRect.x, block.coverRect.y, block.coverRect.w, block.coverRect.h);
+      const id = uid('ann');
+      const newAnn: PdfAnnotation = {
+        id,
+        pageIndex: currentPageIdx,
+        type: 'image',
+        x: block.x,
+        y: block.y,
+        w: block.w,
+        h: block.h,
+        rotation: 0,
+        isReplacement: true,
+        sourceBlockId: block.id,
+        coverRect: { ...block.coverRect },
+        fillColor: bgHex,
+        imageDataUrl: extractedUrl,
+      };
+      pushState((prev) => ({ ...prev, annotations: [...prev.annotations, newAnn] }));
+      setSelectedAnnId(id);
+      setTool('select');
+      onNotify('Image selected. Use Crop, Replace, Flip, or Erase in the toolbar.', 'success');
+    },
+    [currentPageIdx, onNotify, pushState, sampleBgHexAt]
+  );
+
+  const handleApplyImageEditor = (payload: PdfImageEditorSavePayload) => {
+    if (!selectedAnnId) return;
+    pushState((prev) => ({
+      ...prev,
+      annotations: prev.annotations.map((a) => {
+        if (a.id !== selectedAnnId) return a;
+        let nextH = a.h;
+        if (payload.visibleAspect && Number.isFinite(payload.visibleAspect) && payload.visibleAspect > 0) {
+          const pageRatio = canvasMetrics.width / Math.max(1, canvasMetrics.height);
+          const computedH = (a.w * pageRatio) / payload.visibleAspect;
+          nextH = Math.max(0.03, Math.min(Math.max(0.05, 0.98 - a.y), computedH));
+        }
+        return {
+          ...a,
+          imageCrop: payload.imageCrop,
+          flipX: payload.flipX,
+          flipY: payload.flipY,
+          rotation: payload.rotation,
+          opacity: payload.opacity,
+          imageFilters: payload.imageFilters,
+          h: nextH,
+        };
+      }),
+    }));
+    setImageEditorOpen(false);
+    onNotify('Image edits applied.', 'success');
+  };
+
+  const duplicateSelectedImage = (ann: PdfAnnotation) => {
+    const copy: PdfAnnotation = {
+      ...ann,
+      id: uid('ann'),
+      x: Math.min(0.95 - ann.w, ann.x + 0.03),
+      y: Math.min(0.95 - ann.h, ann.y + 0.03),
+      coverRect: undefined,
+      sourceBlockId: undefined,
+      isReplacement: false,
+      fillColor: 'transparent',
+    };
+    pushState((prev) => ({ ...prev, annotations: [...prev.annotations, copy] }));
+    setSelectedAnnId(copy.id);
+    onNotify('Duplicated image.', 'info');
   };
 
   // Signature pad
@@ -1610,6 +1842,17 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         }}
       />
       <input
+        ref={replaceImageInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleReplaceImageFile(f);
+          e.target.value = '';
+        }}
+      />
+      <input
         ref={mergeInputRef}
         type="file"
         accept="application/pdf,.pdf"
@@ -1728,7 +1971,11 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
               ? scanningText
                 ? 'Scanning PDF page for editable text...'
                 : `Edit Text: tap any outlined line (${detectedTextBlocks.length} found) to edit in place.`
-              : 'Tip: Use "Edit Text" to replace existing lines accurately, or "Add Text" anywhere on the page.'}
+              : tool === 'edit-image'
+                ? scanningImages
+                  ? 'Scanning PDF page for embedded images...'
+                  : `Edit Img: tap any outlined image (${detectedImageBlocks.length} found) to crop, replace, flip, or erase.`
+                : 'Tip: Use "Edit Text" or "Edit Img" to modify existing PDF content, or insert new items below.'}
           </span>
           <button
             type="button"
@@ -1785,20 +2032,39 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
 
             {(selectedAnn.type === 'image' || selectedAnn.type === 'signature') && (
               <>
+                {selectedAnn.imageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setImageEditorOpen(true)}
+                    className="flex h-9 shrink-0 items-center gap-1 rounded-lg bg-blue-700 px-2.5 text-xs font-medium text-white hover:bg-blue-800 active:scale-95 whitespace-nowrap"
+                  >
+                    <Crop className="h-3.5 w-3.5" />
+                    <span>Crop &amp; Edit</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => triggerReplaceImage(selectedAnn.id)}
+                  className="flex h-9 shrink-0 items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 text-xs font-medium text-blue-700 hover:bg-blue-100 active:scale-95 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200 whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Replace</span>
+                </button>
                 <button
                   type="button"
                   onClick={() =>
                     pushState((prev) => ({
                       ...prev,
                       annotations: prev.annotations.map((a) =>
-                        a.id === selectedAnn.id ? { ...a, rotation: (a.rotation || 0) - 15 } : a
+                        a.id === selectedAnn.id ? { ...a, rotation: ((a.rotation || 0) - 90 + 360) % 360 } : a
                       ),
                     }))
                   }
-                  className="flex h-9 shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 dark:border-slate-600 dark:bg-slate-800 whitespace-nowrap"
+                  aria-label="Rotate left 90 degrees"
+                  className="flex h-9 shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 text-xs dark:border-slate-600 dark:bg-slate-800 whitespace-nowrap"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  <span>-15°</span>
+                  <span>-90°</span>
                 </button>
                 <button
                   type="button"
@@ -1806,15 +2072,85 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                     pushState((prev) => ({
                       ...prev,
                       annotations: prev.annotations.map((a) =>
-                        a.id === selectedAnn.id ? { ...a, rotation: (a.rotation || 0) + 15 } : a
+                        a.id === selectedAnn.id ? { ...a, rotation: ((a.rotation || 0) + 90) % 360 } : a
                       ),
                     }))
                   }
-                  className="flex h-9 shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 dark:border-slate-600 dark:bg-slate-800 whitespace-nowrap"
+                  aria-label="Rotate right 90 degrees"
+                  className="flex h-9 shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 text-xs dark:border-slate-600 dark:bg-slate-800 whitespace-nowrap"
                 >
                   <RotateCw className="h-3.5 w-3.5" />
-                  <span>+15°</span>
+                  <span>+90°</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    pushState((prev) => ({
+                      ...prev,
+                      annotations: prev.annotations.map((a) =>
+                        a.id === selectedAnn.id ? { ...a, flipX: !a.flipX } : a
+                      ),
+                    }))
+                  }
+                  aria-label="Flip horizontal"
+                  title="Flip horizontal"
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors active:scale-95 ${
+                    selectedAnn.flipX
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  <FlipHorizontal2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    pushState((prev) => ({
+                      ...prev,
+                      annotations: prev.annotations.map((a) =>
+                        a.id === selectedAnn.id ? { ...a, flipY: !a.flipY } : a
+                      ),
+                    }))
+                  }
+                  aria-label="Flip vertical"
+                  title="Flip vertical"
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors active:scale-95 ${
+                    selectedAnn.flipY
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  <FlipVertical2 className="h-3.5 w-3.5" />
+                </button>
+                {selectedAnn.imageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => duplicateSelectedImage(selectedAnn)}
+                    aria-label="Duplicate image"
+                    title="Duplicate"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 active:scale-95 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {selectedAnn.coverRect && selectedAnn.imageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      pushState((prev) => ({
+                        ...prev,
+                        annotations: prev.annotations.map((a) =>
+                          a.id === selectedAnn.id ? { ...a, imageDataUrl: undefined } : a
+                        ),
+                      }))
+                    }
+                    title="Erase original image with background cover"
+                    className="flex h-9 shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-xs font-medium text-amber-800 active:scale-95 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200 whitespace-nowrap"
+                  >
+                    <Eraser className="h-3.5 w-3.5" />
+                    <span>Erase</span>
+                  </button>
+                )}
               </>
             )}
 
@@ -1832,6 +2168,9 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                         a.id === selectedAnn.id ? { ...a, fontFamily: nextFamily } : a
                       ),
                     }));
+                    if (editingTextId === selectedAnn.id) {
+                      requestAnimationFrame(() => runEditorRef.current?.restoreSelection());
+                    }
                   }}
                   className="h-9 shrink-0 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
                 >
@@ -2123,16 +2462,22 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                 onPointerMove={handleOverlayPointerMove}
                 onPointerUp={() => finishOverlayPointer(false)}
                 onPointerCancel={() => finishOverlayPointer(true)}
+                style={{ WebkitTextSizeAdjust: 'none', textSizeAdjust: 'none' }}
                 className={`absolute inset-0 ${
-                  tool === 'select' || tool === 'edit-text'
+                  tool === 'select' || tool === 'edit-text' || tool === 'edit-image'
                     ? 'cursor-default touch-pan-x touch-pan-y'
                     : 'cursor-crosshair touch-none'
                 }`}
               >
-                {/* LAYER 1: Exact, tight, neighbor-clipped coverRect masks for replaced PDF text.
-                    Decoupled from the editable text box so resizing/editing text NEVER hides neighbors! */}
+                {/* LAYER 1: Exact, tight coverRect masks for replaced PDF text AND replaced/erased PDF images.
+                    Decoupled from the editable box so resizing/cropping/moving NEVER hides neighbors! */}
                 {pageAnnotations.map((ann) => {
-                  if (ann.type !== 'text' || !ann.coverRect || !ann.fillColor || ann.fillColor === 'transparent') {
+                  if (
+                    (ann.type !== 'text' && ann.type !== 'image' && ann.type !== 'signature') ||
+                    !ann.coverRect ||
+                    !ann.fillColor ||
+                    ann.fillColor === 'transparent'
+                  ) {
                     return null;
                   }
                   return (
@@ -2305,7 +2650,8 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                         ? `${Math.max(12, (0.98 - hitLeft) * 100)}%`
                         : undefined,
                     transform: ann.rotation ? `rotate(${ann.rotation}deg)` : undefined,
-                    transformOrigin: 'top left',
+                    transformOrigin:
+                      ann.type === 'image' || ann.type === 'signature' ? 'center center' : 'top left',
                     zIndex: isEditing ? 30 : selected ? 20 : ann.type === 'text' ? 10 : 5,
                   };
 
@@ -2350,15 +2696,30 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                             <div
                               onPointerDown={(e) => e.stopPropagation()}
                               onFocus={(e) => {
-                                e.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                                const vp = scrollViewportRef.current;
+                                if (!vp) return;
+                                const elRect = e.currentTarget.getBoundingClientRect();
+                                const vpRect = vp.getBoundingClientRect();
+                                // Only scroll if the edited line is clipped outside the visible viewport
+                                // so selecting an already-visible line never jumps upward!
+                                if (elRect.bottom > vpRect.bottom - 24 || elRect.top < vpRect.top + 12) {
+                                  e.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                                }
                               }}
                               style={{
+                                fontSize: `${fontSizePx}px`,
+                                fontFamily: cssFamilyForAnnotation(ann),
+                                fontWeight: ann.fontWeight === 'bold' ? 700 : 400,
+                                fontStyle: ann.fontStyle === 'italic' ? 'italic' : 'normal',
+                                lineHeight: ann.lineHeight || 1.2,
+                                WebkitTextSizeAdjust: 'none',
+                                textSizeAdjust: 'none',
                                 backgroundColor:
                                   ann.fillColor && ann.fillColor !== 'transparent'
                                     ? ann.fillColor
                                     : 'rgba(255,255,255,0.94)',
                               }}
-                              className="block w-full min-h-full rounded-[2px] border border-blue-500 p-0 shadow-xs"
+                              className="block w-full min-h-full rounded-[2px] p-0 ring-1 ring-blue-500 ring-offset-0"
                             >
                               <RichTextRunEditor
                                 ref={runEditorRef}
@@ -2408,6 +2769,8 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                                 lineHeight: ann.lineHeight || 1.2,
                                 color: ann.color || '#111827',
                                 backgroundColor: inlineBg,
+                                WebkitTextSizeAdjust: 'none',
+                                textSizeAdjust: 'none',
                               }}
                               className="h-full w-full whitespace-pre-wrap break-words overflow-visible"
                             >
@@ -2421,13 +2784,58 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                           );
                         })()}
 
-                      {(ann.type === 'image' || ann.type === 'signature') && ann.imageDataUrl && (
-                        <img
-                          src={ann.imageDataUrl}
-                          alt={ann.type === 'signature' ? 'Signature' : 'Inserted image'}
-                          draggable={false}
-                          className="h-full w-full object-contain pointer-events-none"
-                        />
+                      {(ann.type === 'image' || ann.type === 'signature') &&
+                        ann.imageDataUrl &&
+                        (() => {
+                          const crop = normalizeImageCrop(ann.imageCrop);
+                          const cropped = isCropActive(crop);
+                          const visW = Math.max(0.1, 1 - crop.left - crop.right);
+                          const visH = Math.max(0.1, 1 - crop.top - crop.bottom);
+                          const filterCss = buildCssImageFilter(ann.imageFilters);
+                          const flipCss =
+                            ann.flipX || ann.flipY
+                              ? `scale(${ann.flipX ? -1 : 1}, ${ann.flipY ? -1 : 1})`
+                              : undefined;
+                          return (
+                            <div
+                              style={{ opacity: ann.opacity ?? 1, transform: flipCss }}
+                              className="relative h-full w-full overflow-hidden pointer-events-none"
+                            >
+                              {cropped ? (
+                                <img
+                                  src={ann.imageDataUrl}
+                                  alt={ann.type === 'signature' ? 'Signature' : 'Inserted image'}
+                                  draggable={false}
+                                  style={{
+                                    position: 'absolute',
+                                    left: `${(-crop.left / visW) * 100}%`,
+                                    top: `${(-crop.top / visH) * 100}%`,
+                                    width: `${(1 / visW) * 100}%`,
+                                    height: `${(1 / visH) * 100}%`,
+                                    maxWidth: 'none',
+                                    maxHeight: 'none',
+                                    filter: filterCss !== 'none' ? filterCss : undefined,
+                                  }}
+                                />
+                              ) : (
+                                <img
+                                  src={ann.imageDataUrl}
+                                  alt={ann.type === 'signature' ? 'Signature' : 'Inserted image'}
+                                  draggable={false}
+                                  style={{
+                                    filter: filterCss !== 'none' ? filterCss : undefined,
+                                  }}
+                                  className="h-full w-full object-fill"
+                                />
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                      {(ann.type === 'image' || ann.type === 'signature') && !ann.imageDataUrl && ann.coverRect && (
+                        <div className="flex h-full w-full items-center justify-center rounded-[2px] border border-dashed border-amber-500/60 text-[10px] font-medium text-amber-700/80 pointer-events-none">
+                          {selected ? 'Image erased' : ''}
+                        </div>
                       )}
 
                       {selected && !isEditing && tool === 'select' && ann.type !== 'draw' && ann.type !== 'arrow' && (
@@ -2470,6 +2878,41 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                             : 'border-dashed border-blue-500/75 bg-blue-500/8 hover:border-blue-700 hover:bg-blue-500/20'
                         }`}
                       />
+                    );
+                  })}
+
+                {/* LAYER 4B: Clickable real embedded PDF images when Edit Img mode is active */}
+                {tool === 'edit-image' &&
+                  detectedImageBlocks.map((block) => {
+                    const alreadyEdited = pageAnnotations.some(
+                      (a) => a.type === 'image' && a.sourceBlockId === block.id
+                    );
+                    return (
+                      <button
+                        key={block.id}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          selectEmbeddedPdfImage(block);
+                        }}
+                        title={alreadyEdited ? 'Edit this PDF image again' : 'Tap to crop, replace, flip, or erase this image'}
+                        style={{
+                          left: `${block.coverRect.x * 100}%`,
+                          top: `${block.coverRect.y * 100}%`,
+                          width: `${block.coverRect.w * 100}%`,
+                          height: `${block.coverRect.h * 100}%`,
+                          touchAction: 'pan-x pan-y',
+                        }}
+                        className={`absolute rounded-[3px] border-2 transition-colors ${
+                          alreadyEdited
+                            ? 'border-emerald-500 bg-emerald-500/10 hover:bg-emerald-500/20'
+                            : 'border-dashed border-purple-500 bg-purple-500/10 hover:border-purple-700 hover:bg-purple-500/20'
+                        }`}
+                      >
+                        <span className="absolute left-1 top-1 rounded bg-slate-900/75 px-1.5 py-0.5 text-[10px] font-medium text-white shadow">
+                          {alreadyEdited ? 'Edited' : 'Edit Img'}
+                        </span>
+                      </button>
                     );
                   })}
               </div>
@@ -2548,6 +2991,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             [
               { id: 'select', label: 'Select', icon: MousePointer2 },
               { id: 'edit-text', label: 'Edit Text', icon: FilePenLine },
+              { id: 'edit-image', label: 'Edit Img', icon: Crop },
               { id: 'text', label: 'Add Text', icon: Type },
               { id: 'highlight', label: 'Highlight', icon: Highlighter },
               { id: 'underline', label: 'Underline', icon: Underline },
@@ -2630,7 +3074,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         </div>
 
         {/* Color & Stroke row (only shown when drawing/marking tools are active) */}
-        {tool !== 'select' && tool !== 'edit-text' && (
+        {tool !== 'select' && tool !== 'edit-text' && tool !== 'edit-image' && (
         <div className="flex items-center justify-between gap-3 border-t border-slate-100 px-3 py-1.5 dark:border-slate-800/70 md:justify-center">
           <div className="flex items-center gap-2">
             {COLORS.map((c) => (
@@ -2974,6 +3418,17 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         onClose={() => setCoverOpen(false)}
         onApply={handleApplyCover}
         onRemove={hasPdfCover ? handleRemoveCover : undefined}
+      />
+
+      {/* Interactive PDF Image Crop / Replace / Adjust Editor Modal */}
+      <PdfImageEditorModal
+        open={imageEditorOpen && Boolean(selectedAnn && (selectedAnn.type === 'image' || selectedAnn.type === 'signature'))}
+        annotation={selectedAnn}
+        onClose={() => setImageEditorOpen(false)}
+        onApply={handleApplyImageEditor}
+        onReplaceFile={() => {
+          if (selectedAnn) triggerReplaceImage(selectedAnn.id);
+        }}
       />
     </div>
   );

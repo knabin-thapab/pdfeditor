@@ -19,6 +19,7 @@ import {
   AlignRight,
   Bold,
   BookOpen,
+  BookText,
   ChevronDown,
   ChevronLeft,
   Columns3,
@@ -51,6 +52,7 @@ import {
 import type { CoverPageData, DocumentRecord, WordCollabMeta, WordDocState } from '../../types';
 import { saveDocument, saveVersionSnapshot } from '../../lib/db';
 import { exportWordToDocx, importDocxToHtml } from '../../lib/docxEngine';
+import { exportWordToEpub } from '../../lib/epubEngine';
 import { PageBreakNode } from '../../lib/wordPageBreak';
 import { FontSize } from '../../lib/wordFontSize';
 import { downloadBlob, formatBytes, processImageFile, sanitizeFileName } from '../../lib/utils';
@@ -469,6 +471,22 @@ const WordStudioInner: React.FC<WordStudioInnerProps> = ({
       onNotify('DOCX exported successfully.', 'success');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'DOCX export failed.', 'error');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportEpub = async () => {
+    setExporting(true);
+    try {
+      await autosave.saveNow();
+      const blob = await exportWordToEpub(state, title, {
+        author: state.coverPage?.author || undefined,
+      });
+      downloadBlob(blob, `${sanitizeFileName(title)}.epub`);
+      onNotify('EPUB ebook exported — ready for Kindle, ReadEra, or Apple Books.', 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'EPUB export failed.', 'error');
     } finally {
       setExporting(false);
     }
@@ -1442,7 +1460,7 @@ const WordStudioInner: React.FC<WordStudioInnerProps> = ({
         open={exportSheetOpen}
         onClose={() => setExportSheetOpen(false)}
         title="Export & Import"
-        subtitle="DOCX, PDF print, import, and version checkpoints"
+        subtitle="DOCX, EPUB ebook, PDF print, import, and checkpoints"
         maxWidth="max-w-md"
       >
         <div className="space-y-2.5">
@@ -1460,6 +1478,22 @@ const WordStudioInner: React.FC<WordStudioInnerProps> = ({
               <span>{exporting ? 'Exporting DOCX...' : 'Export DOCX'}</span>
             </span>
             <span className="text-xs text-blue-100">.docx</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={() => {
+              setExportSheetOpen(false);
+              void handleExportEpub();
+            }}
+            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm font-medium text-indigo-900 hover:bg-indigo-100 disabled:opacity-60 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-100 dark:hover:bg-indigo-900/70"
+          >
+            <span className="flex items-center gap-2.5">
+              <BookText className="h-4 w-4" />
+              <span>Export EPUB Ebook</span>
+            </span>
+            <span className="text-xs text-indigo-600 dark:text-indigo-300">.epub</span>
           </button>
 
           <button

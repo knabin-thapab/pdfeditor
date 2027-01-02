@@ -79,6 +79,87 @@ export interface ExtractedPdfTextBlock {
   pageHeightPt: number;
 }
 
+export interface ExtractedPdfImageBlock {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  coverRect: PdfCoverRect;
+}
+
+export type PdfMatrix2D = [number, number, number, number, number, number];
+
+export function multiplyPdfMatrices(m1: PdfMatrix2D, m2: PdfMatrix2D): PdfMatrix2D {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
+/**
+ * Computes the normalized [0..1] top-down visual bounding box of a PDF image XObject
+ * drawn in the unit square [0,0]-[1,1] under `ctm` inside `viewportTransform`.
+ * Returns null if outside the page or too tiny to be a real editable photo/graphic.
+ */
+export function computeEmbeddedImageRect(
+  ctm: PdfMatrix2D,
+  viewportTransform: PdfMatrix2D,
+  vpWidth: number,
+  vpHeight: number,
+  idx: number
+): ExtractedPdfImageBlock | null {
+  const safeW = Math.max(1, vpWidth);
+  const safeH = Math.max(1, vpHeight);
+  const combined = multiplyPdfMatrices(viewportTransform, ctm);
+  const mapPt = (px: number, py: number) => ({
+    x: combined[0] * px + combined[2] * py + combined[4],
+    y: combined[1] * px + combined[3] * py + combined[5],
+  });
+  const pts = [mapPt(0, 0), mapPt(1, 0), mapPt(0, 1), mapPt(1, 1)];
+  const minX = Math.max(0, Math.min(...pts.map((p) => p.x)));
+  const maxX = Math.min(safeW, Math.max(...pts.map((p) => p.x)));
+  const minY = Math.max(0, Math.min(...pts.map((p) => p.y)));
+  const maxY = Math.min(safeH, Math.max(...pts.map((p) => p.y)));
+  const wPt = maxX - minX;
+  const hPt = maxY - minY;
+  // Filter out 1px spacers, decorative bullets, or hairlines
+  if (wPt < 20 || hPt < 20) return null;
+  const x = clamp01(minX / safeW);
+  const y = clamp01(minY / safeH);
+  const w = clampRange(wPt / safeW, 0.02, 1 - x);
+  const h = clampRange(hPt / safeH, 0.02, 1 - y);
+  const id = `img_${Math.round(x * 1000)}_${Math.round(y * 1000)}_${Math.round(w * 1000)}_${Math.round(h * 1000)}_${idx}`;
+  return {
+    id,
+    x,
+    y,
+    w,
+    h,
+    coverRect: { x, y, w, h },
+  };
+}
+
+/** Deduplicates identical/nearly-identical image boxes emitted by PDF masks or repeated draws. */
+export function dedupeImageBlocks(blocks: ExtractedPdfImageBlock[]): ExtractedPdfImageBlock[] {
+  const out: ExtractedPdfImageBlock[] = [];
+  for (const b of blocks) {
+    const dup = out.some(
+      (e) =>
+        Math.abs(e.x - b.x) < 0.015 &&
+        Math.abs(e.y - b.y) < 0.015 &&
+        Math.abs(e.w - b.w) < 0.02 &&
+        Math.abs(e.h - b.h) < 0.02
+    );
+    if (!dup) out.push(b);
+  }
+  return out;
+}
+
 export function normalizeRotation(deg: number): 0 | 90 | 180 | 270 {
   const norm = ((Math.round(deg / 90) * 90) % 360 + 360) % 360;
   if (norm === 90 || norm === 180 || norm === 270) return norm;
@@ -637,10 +718,19 @@ function statesEqualShallowAnnotations(a: PdfDocState, b: PdfDocState): boolean 
       x.fillColor !== y.fillColor ||
       x.fontSizePt !== y.fontSizePt ||
       x.fontSize !== y.fontSize ||
+      x.fontFamily !== y.fontFamily ||
       x.fontWeight !== y.fontWeight ||
       x.fontStyle !== y.fontStyle ||
       x.rotation !== y.rotation ||
-      x.pageIndex !== y.pageIndex
+      x.opacity !== y.opacity ||
+      x.flipX !== y.flipX ||
+      x.flipY !== y.flipY ||
+      x.pageIndex !== y.pageIndex ||
+      (x.imageDataUrl?.length || 0) !== (y.imageDataUrl?.length || 0) ||
+      (x.imageDataUrl?.slice(-24) || '') !== (y.imageDataUrl?.slice(-24) || '') ||
+      JSON.stringify(x.imageCrop || null) !== JSON.stringify(y.imageCrop || null) ||
+      JSON.stringify(x.imageFilters || null) !== JSON.stringify(y.imageFilters || null) ||
+      JSON.stringify(x.runs || null) !== JSON.stringify(y.runs || null)
     ) {
       return false;
     }

@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Check,
   CloudOff,
-  Loader2,
   RefreshCw,
   XCircle,
 } from 'lucide-react';
@@ -25,37 +24,37 @@ export const SaveStatusIndicator: React.FC<SaveStatusIndicatorProps> = ({
     { label: string; shortLabel: string; icon: React.ReactNode; cls: string }
   > = {
     idle: {
-      label: 'Ready',
-      shortLabel: 'Ready',
+      label: 'Saved',
+      shortLabel: 'Saved',
+      icon: <Check className="h-3.5 w-3.5 shrink-0" />,
+      cls: 'text-slate-400 dark:text-slate-500',
+    },
+    saving: {
+      label: 'Saved',
+      shortLabel: 'Saved',
+      icon: <Check className="h-3.5 w-3.5 shrink-0" />,
+      cls: 'text-slate-400 dark:text-slate-500',
+    },
+    saved: {
+      label: 'Saved',
+      shortLabel: 'Saved',
       icon: <Check className="h-3.5 w-3.5 shrink-0" />,
       cls: 'text-slate-500 dark:text-slate-400',
     },
-    saving: {
-      label: 'Saving...',
-      shortLabel: 'Saving',
-      icon: <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />,
-      cls: 'text-blue-700 dark:text-blue-400',
-    },
-    saved: {
-      label: 'Saved locally',
-      shortLabel: 'Saved',
-      icon: <Check className="h-3.5 w-3.5 shrink-0" />,
-      cls: 'text-emerald-700 dark:text-emerald-400',
-    },
     offline_saved: {
-      label: 'Offline — changes saved',
+      label: 'Offline',
       shortLabel: 'Offline',
       icon: <CloudOff className="h-3.5 w-3.5 shrink-0" />,
       cls: 'text-amber-700 dark:text-amber-400',
     },
     waiting_sync: {
-      label: 'Waiting to sync',
-      shortLabel: 'Syncing',
+      label: 'Offline',
+      shortLabel: 'Offline',
       icon: <RefreshCw className="h-3.5 w-3.5 shrink-0" />,
-      cls: 'text-slate-600 dark:text-slate-300',
+      cls: 'text-slate-500 dark:text-slate-400',
     },
     sync_complete: {
-      label: 'Sync complete',
+      label: 'Synced',
       shortLabel: 'Synced',
       icon: <Check className="h-3.5 w-3.5 shrink-0" />,
       cls: 'text-emerald-700 dark:text-emerald-400',

@@ -138,7 +138,13 @@ function extractPlainTextFromEditable(container: HTMLElement): string {
     }
   };
   container.childNodes.forEach(walk);
-  return out.replace(/\r\n/g, '\n');
+  const normalized = out.replace(/\r\n/g, '\n');
+  // Browsers often leave a single placeholder <br> when a contentEditable becomes completely empty
+  if (normalized === '\n' && !(container.textContent || '').length) {
+    const brCount = container.querySelectorAll('br').length;
+    if (brCount <= 1) return '';
+  }
+  return normalized;
 }
 
 function renderRunsIntoDom(
@@ -215,6 +221,11 @@ export const RichTextRunEditor = React.forwardRef<RichTextRunEditorHandle, RichT
     const isComposingRef = useRef(false);
     const lastRenderedKeyRef = useRef<string>('');
     const runsRef = useRef<RichTextRun[]>(normalizeRuns(runs, '', baseStyle));
+    const baseStyleRef = useRef(baseStyle);
+    baseStyleRef.current = baseStyle;
+    const onSelectionStyleChangeRef = useRef(onSelectionStyleChange);
+    onSelectionStyleChangeRef.current = onSelectionStyleChange;
+    const pendingStyleDirtyRef = useRef(false);
 
     const serializeKey = (list: RichTextRun[]) =>
       JSON.stringify(list) + `|${fontSizeScale}|${baseStyle.fontSize}|${baseStyle.color}|${baseStyle.bold}|${baseStyle.italic}`;
@@ -247,26 +258,34 @@ export const RichTextRunEditor = React.forwardRef<RichTextRunEditorHandle, RichT
       }
     }, [autoFocus]);
 
-    // Track selection changes inside this editor so native <select> / <input type="color"> can restore selection
+    // Track selection changes inside this editor so native <select> / <input type="color"> can restore selection.
+    // Uses refs so typing doesn't tear down and re-attach the listener on every keystroke.
     useEffect(() => {
       const onSelChange = () => {
         const el = divRef.current;
-        if (!el) return;
+        if (!el || isComposingRef.current) return;
         const offsets = getCharOffsetsInContainer(el);
         if (!offsets) return;
+        const rangeChanged =
+          offsets.start !== savedRangeRef.current.start ||
+          offsets.end !== savedRangeRef.current.end;
         savedRangeRef.current = offsets;
-        const st = getStyleAtRange(runsRef.current, offsets.start, offsets.end, baseStyle);
+        if (!rangeChanged && pendingStyleDirtyRef.current) {
+          return;
+        }
+        const st = getStyleAtRange(runsRef.current, offsets.start, offsets.end, baseStyleRef.current);
         pendingStyleRef.current = st;
-        onSelectionStyleChange?.(st, offsets.end > offsets.start);
+        pendingStyleDirtyRef.current = false;
+        onSelectionStyleChangeRef.current?.(st, offsets.end > offsets.start);
       };
       document.addEventListener('selectionchange', onSelChange);
       return () => document.removeEventListener('selectionchange', onSelChange);
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [baseStyle.fontSize, baseStyle.color, baseStyle.bold, baseStyle.italic, onSelectionStyleChange]);
+    }, []);
 
     const commitInput = () => {
       const el = divRef.current;
       if (!el) return;
+      const prevText = getPlainTextFromRuns(runsRef.current);
       const offsets = getCharOffsetsInContainer(el) || savedRangeRef.current;
       const nextText = extractPlainTextFromEditable(el);
       const nextRuns = reconcileTextEditWithRuns(
@@ -275,10 +294,20 @@ export const RichTextRunEditor = React.forwardRef<RichTextRunEditorHandle, RichT
         pendingStyleRef.current
       );
       runsRef.current = nextRuns;
-      renderRunsIntoDom(el, nextRuns, baseStyle, fontSizeScale);
       lastRenderedKeyRef.current = serializeKey(nextRuns);
-      setCharOffsetsInContainer(el, offsets.start, offsets.end);
       savedRangeRef.current = offsets;
+
+      // Only rebuild the contentEditable DOM when newly typed characters must be wrapped
+      // in a different pending style (e.g. user toggled Bold/Size/Color with no selection).
+      // During normal typing and Android Backspace/Delete, leave live DOM intact so the soft
+      // keyboard never loses focus, composition state, or caret position!
+      const insertedChars = nextText.length > prevText.length;
+      if (insertedChars && pendingStyleDirtyRef.current) {
+        pendingStyleDirtyRef.current = false;
+        renderRunsIntoDom(el, nextRuns, baseStyle, fontSizeScale);
+        setCharOffsetsInContainer(el, offsets.start, offsets.end);
+      }
+
       onChange(nextRuns, nextText);
     };
 
@@ -299,6 +328,7 @@ export const RichTextRunEditor = React.forwardRef<RichTextRunEditorHandle, RichT
           if (!hadSelection) {
             // No selection: apply to newly typed text without changing existing characters
             pendingStyleRef.current = { ...pendingStyleRef.current, ...cleanPatch };
+            pendingStyleDirtyRef.current = true;
             onSelectionStyleChange?.(
               {
                 bold: Boolean(pendingStyleRef.current.bold),
@@ -436,6 +466,8 @@ export const RichTextRunEditor = React.forwardRef<RichTextRunEditorHandle, RichT
           whiteSpace: 'pre-wrap',
           wordBreak: 'break-word',
           overflowWrap: 'break-word',
+          WebkitTextSizeAdjust: 'none',
+          textSizeAdjust: 'none',
           ...style,
         }}
         className={`relative focus:outline-none ${
